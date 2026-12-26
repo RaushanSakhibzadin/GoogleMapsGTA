@@ -335,6 +335,7 @@ const PED_FLY_MIN = 9;               // m/s: the shove/throw threshold
 const PED_G = 17;                    // gravity for a body, a shade brisk to read well
 const PED_DOWN_SECS = 22;            // how long one stays on the pavement
 function knockPed(p, vx, vy, spd) {
+  p.crossing=null;
   if (p.struck) return false;        // already down; a second wheel over them adds nothing
   p.struck = 1;
   p.hurt = 'down';
@@ -475,12 +476,7 @@ function pedHold(p) {
 }
 
 function walkPed(p, dt) {
-  if(CityFX.crossings&&p.crossing){
-    const q=p.crossing,dx=q.x-p.x,dy=q.y-p.y,d=Math.hypot(dx,dy);
-    if(d<.3){p.side*=-1;p.crossing=null;return}
-    if(nearTraffic(p.x,p.y).some(t=>dist2(t.x,t.y,p.x,p.y)<12))return;
-    p.x+=dx*dt*1.9/d;p.y+=dy*dt*1.9/d;p.h=Math.atan2(dy,dx);p.step+=dt*5;return;
-  }
+  if(cityWalkCrossing(p,dt))return;
   const q = pedWalkPoint(p.road, p.idx, p.dir, p.side);
   if (!q) {                                  // the way was streamed out from under them
     const n = roadPoint(p.x, p.y, 0, 260) || roadPoint(p.x, p.y, 0, 600);
@@ -491,10 +487,7 @@ function walkPed(p, dt) {
   let dx = q.x - p.x, dy = q.y - p.y;
   const d = Math.hypot(dx, dy) || 1e-6;
   if (d < 1.2) {
-    const node=CityFX.nodes?.get(cityNodeKey(p.road.pts[p.idx]||q));
-    if(MODE3D&&!SOFT3D&&CityFX.crossings&&CityFX.signals&&node&&p.lastCross!==node&&cityRed(node,Math.atan2(q.hy,q.hx))&&hash2(q.x,q.y)<.35){
-      p.lastCross=node;p.crossing=pedWalkPoint(p.road,p.idx,p.dir,-p.side);return;
-    }
+    p.lastCross=null;
     // arrived at this node: on to the next one, or turn round at the end
     const next = p.idx + p.dir;
     if (next < 0 || next >= p.road.pts.length) {

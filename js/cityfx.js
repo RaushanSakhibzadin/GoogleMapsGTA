@@ -333,48 +333,121 @@ function cityJunctions(){
       if(!b||dist2(c.x,c.y,a.x,a.y)>240**2)continue;
       const k=cityNodeKey(a),h=Math.atan2(b.y-a.y,b.x-a.x);
       const first=seen.get(k);
-      if(!first){seen.set(k,{r,h});continue}
+      if(!first){seen.set(k,{r,h,i});continue}
       if(first.r===r||Math.abs(Math.sin(h-first.h))<.61||F.nodes.has(k)||Math.max(r.w,first.r.w)<8)continue;
       const node={x:a.x,z:a.y,h:first.h,other:h,phase:hash2(a.x,a.y)*24,width:first.r.w,otherWidth:r.w};
+      // Keep only real approaches. A T junction has no fourth zebra crossing.
+      node.arms=[];
+      for(const [road,index,crossWidth] of [[first.r,first.i,r.w],[r,i,first.r.w]]){
+        for(const dir of [-1,1]){
+          const end=road.pts[index],start=road.pts[index-dir];
+          if(!start)continue;
+          const dx=end.x-start.x,dz=end.y-start.y,L=Math.hypot(dx,dz);
+          const setback=Math.max(7,crossWidth*.5+2);
+          if(L<setback+1.2)continue;
+          const ax=dx/L,az=dz/L,x=end.x-ax*setback,z=end.y-az*setback;
+          const off=pedOffset(road);
+          let clear=true;
+          for(let t=-off;t<=off;t+=.5)if(solidAt(x-az*t,z+ax*t)){clear=false;break}
+          if(!clear||solidAt(x-az*off,z+ax*off))continue;
+          node.arms.push({road,index,dir,x,z,ax,az,h:Math.atan2(az,ax),w:road.w,off});
+        }
+      }
       F.nodes.set(k,node);F.junctions.push(node);
     }
   }
 }
 const cityNodeKey=p=>Math.round(p.x*4)+','+Math.round(p.y*4);
-function cityRed(n,h){
+function cityPhase(n,h){
   const inFirst=Math.abs(Math.cos(h-n.h))>=Math.abs(Math.cos(h-n.other));
-  return (SIMT+n.phase+(inFirst?0:12))%24>=10;
+  return (SIMT+n.phase+(inFirst?0:12))%24;
+}
+function cityRed(n,h){return cityPhase(n,h)>=10}
+function crossingArm(road,index,dir){
+  const point=road.pts[index];
+  const node=point&&CityFX.nodes?.get(cityNodeKey(point));
+  return node?.arms.find(a=>a.road===road&&a.index===index&&a.dir===dir);
+}
+function crossingOccupied(a){
+  return peds.some(p=>!p.dead&&!p.hurt&&p.crossing?.road===a.road&&
+    p.crossing.index===a.index&&p.crossing.dir===a.dir);
 }
 function citySignalStop(t){
-  if(!CityFX.signals||!CityFX.nodes)return false;
+  if(!CityFX.nodes||(!CityFX.signals&&!CityFX.crossings&&!peds.some(p=>p.crossing)))return false;
   const p=t.road_.pts;
   for(let i=t.idx,j=0;j<4&&p[i];i+=t.dir,j++){
-    const n=CityFX.nodes.get(cityNodeKey(p[i]));if(!n)continue;
-    const dx=n.x-t.x,dz=n.z-t.y,along=dx*Math.cos(t.h)+dz*Math.sin(t.h);
-    if(along>4&&along<10+Math.hypot(t.vx,t.vy)*.42&&Math.abs(dx*Math.sin(t.h)-dz*Math.cos(t.h))<7&&cityRed(n,t.h))return true;
+    const node=CityFX.nodes.get(cityNodeKey(p[i]));
+    if(!node)continue;
+    const arm=crossingArm(t.road_,i,t.dir);
+    if(!arm)continue;
+    const dx=arm.x-t.x,dz=arm.z-t.y;
+    const ahead=dx*arm.ax+dz*arm.az;
+    const speed=Math.hypot(t.vx,t.vy);
+    if(ahead<0||ahead>t.l*.5+2.1+speed*.18+speed*speed/21)continue;
+    if(Math.abs(dx*arm.az-dz*arm.ax)>arm.off)continue;
+    if((CityFX.signals&&cityRed(node,arm.h))||crossingOccupied(arm))return true;
   }
   return false;
 }
+function cityWalkCrossing(p,dt){
+  // Finish a crossing even if settings change or the junction cache is rebuilt.
+  if(p.crossing){
+    const a=p.crossing;
+    const dx=a.x+a.az*a.off*p.side-p.x,dy=a.z-a.ax*a.off*p.side-p.y;
+    const d=Math.hypot(dx,dy),step=Math.min(d,dt*1.9);
+    if(d>0){
+      p.x+=dx*step/d;p.y+=dy*step/d;p.h=Math.atan2(dy,dx);p.step+=step*2.6;
+    }
+    if(d<=step){p.side*=-1;p.crossing=null}
+    return true;
+  }
+  if(!MODE3D||SOFT3D||!CityFX.crossings||!p.road)return false;
+  const a=crossingArm(p.road,p.idx,p.dir);
+  if(!a||p.lastCross===a.road.pts[a.index])return false;
+  const x=a.x-a.az*a.off*p.side,y=a.z+a.ax*a.off*p.side;
+  if(dist2(x,y,p.x,p.y)>.45*.45)return false;
+  const node=CityFX.nodes.get(cityNodeKey(a.road.pts[a.index]));
+  if(CityFX.signals){
+    const phase=cityPhase(node,a.h);
+    if(phase<10||24-phase<Math.min(13,2*a.off/1.9+.45))return true;
+  }
+  // Check the entire stripe, including traffic approaching from the far lane.
+  const blocked=c=>{
+    if(c.dead)return false;
+    const dx=c.x-a.x,dz=c.y-a.z;
+    const along=Math.abs(dx*a.ax+dz*a.az),across=Math.abs(dx*a.az-dz*a.ax);
+    if(across>a.off+c.w*.5)return false;
+    const approaching=(dx*c.vx+dz*c.vy)<0;
+    return along<1.5+c.l*.5+(approaching?Math.hypot(c.vx,c.vy)*1.4:0);
+  };
+  if(blocked(P.car)||traffic.some(blocked)||cops.some(blocked))return true;
+  p.lastCross=a.road.pts[a.index];p.crossing=a;
+  return true;
+}
 function citySignals(){
   const F=CityFX;
-  if(!F.signals||!F.junctions)return;
+  if((!F.signals&&!F.crossings)||!F.junctions)return;
   function box(x,y,z,h,w,t,d,col,e){
     if(F.count+12>F.stream.length)return;
     F.stream.set([x,y,z,h,w,t,d,e,col[0],col[1],col[2],0],F.count);F.count+=12;
   }
   for(const n of F.junctions){
     if(dist2(n.x,n.z,P.car.x,P.car.y)>130**2)continue;
-    for(const [h,w] of [[n.h,n.width],[n.other,n.otherWidth]])for(const side of [-1,1]){
-      const a=Math.cos(h)*side,b=Math.sin(h)*side;
-      const x=n.x-7*a-(w*.5+.62)*b,z=n.z-7*b+(w*.5+.62)*a;
-      if(insideBuilding(x,z))continue;
-      const y=terrainH(x,z),red=cityRed(n,h),steel=[.16,.17,.2];
-      box(x,y+1.62,z,h,.11,3.24,.11,steel,0);
-      box(x,y+3.45,z,h,.31,1.06,.46,steel,0);
-      box(x-a*.18,y+(red?3.76:3.14),z-b*.18,h,.075,.27,.28,red?[1,.06,.025]:[.02,1,.54],1);
-      for(let s=0;s<w-.65;s+=.91){
-        const u=x+b*(s+1.16),v=z-a*(s+1.16);
-        box(u,terrainH(u,v)+.205,v,h,1.9,.013,.44,[.72,.72,.68],0);
+    for(const arm of n.arms){
+      const {h,w,ax:a,az:b}=arm;
+      if(F.signals){
+        const x=arm.x-(w*.5+.62)*b,z=arm.z+(w*.5+.62)*a;
+        const y=terrainH(x,z),red=cityRed(n,h),steel=[.16,.17,.2];
+        box(x,y+1.62,z,h,.11,3.24,.11,steel,0);
+        box(x,y+3.45,z,h,.31,1.06,.46,steel,0);
+        box(x-a*.18,y+(red?3.76:3.14),z-b*.18,h,.075,.27,.28,red?[1,.06,.025]:[.02,1,.54],1);
+      }
+      if(!F.crossings)continue;
+      const count=Math.max(2,Math.round(w/.91)),pitch=w/count;
+      for(let i=0;i<count;i++){
+        const offset=(i+.5)*pitch-w*.5;
+        const u=arm.x-b*offset,v=arm.z+a*offset;
+        box(u,terrainH(u,v)+.215,v,h,1.9,.013,pitch*.52,[.88,.88,.84],0);
       }
     }
   }

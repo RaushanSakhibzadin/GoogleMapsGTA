@@ -2285,7 +2285,7 @@ function updateNav(dt) {
 
 /* ------------------------------ 12. update ------------------------------ */
 function update(dt) {
-  if(MODE3D&&!SOFT3D&&CityFX.signals&&W.roads&&P.car)cityJunctions();
+  if(MODE3D&&!SOFT3D&&(CityFX.signals||CityFX.crossings)&&W.roads&&P.car)cityJunctions();
   const c = P.car;
   const inp = P.dead ? { steer: 0, gas: 0, brake: 1, hand: 0 } : readInput();
 
