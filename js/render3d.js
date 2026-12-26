@@ -631,7 +631,12 @@ ${gate ? `
       /* Which windows have a light on. Seeded from the cell's world position and
          the building's height, so it is stable — a window does not flicker as
          you drive past it — and no two blocks light the same pattern. */
-      onLit = step(1.0 - uWinK, h21(floor(cell) + vec2(vW.z, 0.0)));
+      onLit = step(1.0 - uWinK, h21(floor(cell)));
+      win*=.55+.45*smoothstep(.0,.024+w.x,abs(f.x-.49));
+      vec2 brick=vec2(cell.x*5.,up*7.);
+      brick.x+=mod(floor(brick.y),2.)*.5;
+      vec2 edge=abs(fract(brick)-.5);
+      base*=1.-.16*smoothstep(.41,.5,max(edge.x,edge.y))*(1.-smoothstep(10.,28.,vD));
     }
     /* The bottom two metres of a real wall are darker than the rest: soot,
        rain-splash, and the pavement's own shadow. It costs one mix and it is
@@ -673,7 +678,13 @@ ${gate ? `
     if (k > 0.4) board = vec3(0.17, 0.28, 0.21);   // dark green
     if (k > 0.6) board = vec3(0.60, 0.56, 0.46);   // cream
     if (k > 0.8) board = vec3(0.50, 0.39, 0.17);   // ochre
-    c = mix(c, board * (uAmb * 1.25 + uLcol * d * sh * 0.9), fascia);
+    vec3 ink=board*(uAmb*1.25+uLcol*d*sh*.9);
+    float poster=fract(vW.x/3.6);
+    float edge=smoothstep(.11,.13,poster)*(1.-smoothstep(.87,.89,poster));
+    float rim=1.-smoothstep(.014,.037,abs(abs(vW.y-3.2)-.18));
+    float graphic=step(.56,fract(poster*18.+k))*step(abs(vW.y-3.2),.065);
+    ink+=edge*uWinK*(.26+rim+graphic)*mix(vec3(.32,1.25,1.8),vec3(1.8,.53,.25),step(.5,k))*2.;
+    c=mix(c,ink,fascia);
   }
   /* A roller shutter is painted metal: it takes the light the wall takes and
      gives nothing back, which is what separates it from the glass beside it. */
@@ -684,7 +695,11 @@ ${gate ? `
   if (shopGlass > 0.004) {
     vec3 gg = uGlass * (uAmb * 1.15 + uLcol * d * sh * 0.5 + uGlassE);
     float on = step(0.55, h21(vec2(floor(vW.x / 3.6) + 97.0, vW.z)));
-    c = mix(c, mix(gg, uWinCol, on * clamp(uWinK * 2.6, 0.0, 1.0)), shopGlass);
+    vec2 pane=vec2(fract(vW.x/3.6),vW.y);
+    float frame=smoothstep(.008,.022,abs(pane.x-.5))*smoothstep(.02,.065,abs(pane.y-2.3));
+    float blinds=.78+.22*smoothstep(.06,.21,fract(pane.x*7.));
+    float shelf=mix(.34,1.,smoothstep(.64,1.4,pane.y));
+    c=mix(c,frame*mix(gg,uWinCol*shelf*blinds,on*clamp(uWinK*2.6,0.,1.)),shopGlass);
   }
 
   if (win > 0.004) {
@@ -700,15 +715,20 @@ ${gate ? `
        filling a third of the screen — has no grid at all. Daylight sets it to
        zero, because in daylight the reflection is already in the diffuse term. */
     vec3 g = uGlass * (uAmb * 1.30 + uLcol * d * sh * 0.55 + uGlassE);
-    c = mix(c, mix(g, uWinCol, onLit), win);
+    float sill=vW.y-(low?3.7:2.6);
+    vec2 pane=fract(vec2(vW.x/2.85,sill/3.15));
+    float shade=.63+.37*smoothstep(.21,.61,pane.y);
+    float frame=.43+.57*smoothstep(.006,.02+fwidth(pane.y),abs(pane.y-.54));
+    vec3 curtain=mix(vec3(.68,.81,1.),uWinCol,step(.23,h21(floor(vec2(vW.x/2.85,sill/3.15))+57.)));
+    c=mix(c,mix(g,curtain*1.31*shade,onLit)*frame,win);
   }
   outC = fogged(c);
 }`;
 
 const SH_GND_V = VS_COMMON + `in float aPal;
-flat out int vP;
+flat out int vP;out highp vec3 world;
 void main() {
-  vec4 p = uVP * vec4(aPos, 1.0);
+  world=aPos;vec4 p = uVP * vec4(aPos, 1.0);
   gl_Position = p; vN = aNrm; vP = int(aPal); vD = p.w; vL = uLVP * vec4(aPos, 1.0);
 }`;
 
@@ -728,12 +748,73 @@ void main() {
    twice. The shadow is then a separate multiply, because a shadow is a fact
    about the sun and not about the paint. */
 const SH_GND_F = FS_HEAD + `flat in int vP;
-uniform vec3 uPal[8];
+uniform vec3 uPal[8];uniform sampler2D mirrorMap;
+uniform highp vec2 screen;uniform highp vec4 rainData,vehicle,lamps[8];uniform highp vec2 roadFX;
+in highp vec3 world;uniform highp vec3 eye;uniform sampler2D grain;uniform float materials;
+float specular(vec3 n,vec3 v,vec3 l,float rough,float metal){
+  vec3 h=normalize(v+l);
+  float a=rough*rough,k=(rough+1.)*(rough+1.)*.125;
+  float nh=max(dot(n,h),0.),nv=max(dot(n,v),.01),nl=max(dot(n,l),0.);
+  float f=mix(.04,.65,metal)+(1.-mix(.04,.65,metal))*pow(1.-max(dot(h,v),0.),5.);
+  float t=nh*nh*(a*a-1.)+1.;
+  return min(.65,f*a*a*nl/(12.566*t*t*mix(nv,1.,k)*mix(nl,1.,k)));
+}
 uniform float uShadowK;
 void main() {
   vec3 nn = normalize(vN);
   float k = clamp(1.0 + (dot(nn, uLdir) - uLdir.y) * 1.15, 0.55, 1.5);
-  outC = fogged(uPal[vP] * k * mix(uShadowK, 1.0, sunlit()));
+  float shade=sunlit();
+  vec3 base=uPal[vP]*k*mix(uShadowK,1.,shade);
+  if(materials>.5&&vP>=2&&vP<=5){
+    vec4 m=texture(grain,world.xz*.36);
+    vec2 uv=world.xz*.14;
+    float stain=texture(grain,uv*.15).b;
+    float crack=abs(fract(uv.x+sin(uv.y*9.)*.05+stain*.12)-.5);
+    float occ=1.-.26*(1.-smoothstep(.001,.006+fwidth(crack),crack))*(1.-smoothstep(6.,45.,vD));
+    vec3 n=normalize(nn+vec3(m.r-.5,0.,m.g-.5));
+    vec3 v=normalize(eye-world);
+    base*=occ*(.27+.84*m.b+.14*stain);
+    if(vP==3||vP==4)base*=vec3(.69,.75,.82);
+    base+=uLcol*shade*specular(n,v,uLdir,m.a,0.);
+  }
+  if(vP>=2&&vD<160.){
+    highp vec2 delta=world.xz-vehicle.xy;
+    vec2 car=vec2(dot(delta,vehicle.zw),dot(delta,vec2(-vehicle.w,vehicle.z)));
+    float contact=1.-smoothstep(.73,1.35,length(car/vec2(2.86,1.34)));
+    float night=rainData.w, wet=rainData.x;
+    if(wet>.01&&vP>=3){
+      vec4 g=texture(grain,world.xz*.064);
+      float depth=smoothstep(.68,.88,texture(grain,world.xz*.0125).b+.12*(g.a-.7));
+      float puddle=wet*(.32+.68*depth);
+      vec2 ripple=vec2(0.);
+      if(rainData.z>0.){
+        vec2 p=world.xz*2.;
+        float age=fract(rainData.z*1.6+dot(floor(p),vec2(.23,.47)));
+        vec2 q=fract(p)-.5;
+        ripple=q*sin((length(q)-age*.45)*65.)*exp(-38.*abs(length(q)-age*.45))*(1.-age);
+      }
+      vec2 uv=gl_FragCoord.xy/screen+(g.rg-.5)*vec2(.045,.11)*(1.-.87*depth)+.018*ripple;
+      vec3 env=uFog;
+      if(rainData.y>.5){
+        vec3 refl=texture(mirrorMap,uv).rgb;
+        env=mix(env,refl,1.-smoothstep(.22,2.,abs(world.y-roadFX.x)));
+      }
+      float fres=pow(1.-max(0.,normalize(eye-world).y),3.);
+      base=mix(base*(1.-.24*wet),env,puddle*(.28+.56*fres));
+    }
+    if(night>.01){
+      float beam=(1.-smoothstep(1.,3.,abs(car.y)-.11*car.x))*smoothstep(1.5,4.,car.x)*(1.-smoothstep(5.,28.,car.x));
+      base+=night*vec3(.56,.52,.43)*beam;
+      for(int i=0;i<8;i++){
+        vec2 d=world.xz-lamps[i].xy;
+        float fall=max(0.,1.-dot(d,d)*.012);
+        base+=night*lamps[i].z*fall*fall*vec3(.49,.32,.16);
+      }
+      base+=night*vec3(.43,.018,.01)*exp(-length(vec2(car.x+2.6,abs(car.y)-.74))*1.65);
+    }
+    base*=1.-roadFX.y*contact*.78;
+  }
+  outC=fogged(base);
 }`;
 
 /* Particles, tyre marks, street lights, the sun itself: no lighting, straight
@@ -896,11 +977,20 @@ const TREE_ALPHA = 0.5;
    do that: it would be one colour for the whole fleet. */
 const SH_CAR_V = `#version 300 es
 in vec3 aPos; in vec3 aNrm; in float aPal;
-uniform mat4 uMVP, uMLVP;
+uniform mat4 uMVP, uMLVP;out vec3 localPos;uniform vec3 wheels;
 uniform mat3 uNM;
 out vec3 vN; out float vD; out vec4 vL; flat out int vP;
 void main() {
-  vec4 p = uMVP * vec4(aPos, 1.0);
+  localPos=aPos;vec3 point=aPos;
+  if(aPal==2.||aPal==3.){
+    vec3 axle=vec3(sign(point.x)*.60,.435,sign(point.z)*.95);
+    vec3 q=(point-axle)*vec3(2.,.725,1.);
+    float s=sin(wheels.x),c=cos(wheels.x);
+    q.xy=mat2(c,-s,s,c)*q.xy;
+    if(point.x>0.){s=sin(wheels.y);c=cos(wheels.y);q.xz=mat2(c,s,-s,c)*q.xz;}
+    point=axle+q/vec3(2.,.725,1.);
+  }else point.x*=1.-wheels.z*smoothstep(.68,1.,point.x)*.14;
+  vec4 p = uMVP * vec4(point, 1.0);
   gl_Position = p; vD = p.w;
   vN = uNM * aNrm;
   vP = int(aPal);
@@ -919,7 +1009,7 @@ void main() {
    rather than as a dark patch of paint. Lamps ignore the sun completely, because
    a tail light is a light. */
 const SH_CAR_F = FS_HEAD + `flat in int vP;
-uniform vec3 uCarPal[7];
+uniform vec3 uCarPal[7];in vec3 localPos;uniform vec3 viewCar;uniform sampler2D wearMap;uniform float lacquer,lampPower;uniform vec3 autoLight;
 void main() {
   vec3 nn = normalize(vN);
   float sh = sunlit();
@@ -927,7 +1017,38 @@ void main() {
   vec3 c = uCarPal[vP];
   vec3 lit = c * (0.55 + 0.45 * d * sh);
   if (vP == 1) lit = c * (uAmb * 2.2 + uLcol * d * sh * 0.5) + vec3(0.035, 0.04, 0.055);
-  if (vP >= 4 && vP <= 5) lit = c;
+  if (vP >= 4 && vP <= 5) lit = c*lampPower;
+  if(lacquer>.5&&(vP==0||vP==1||vP==3)){
+    vec3 v=normalize(viewCar),r=reflect(-v,nn);
+    float f=.06+.65*pow(1.-abs(dot(nn,v)),4.);
+    vec3 env=mix(uAmb*.16,uFog,smoothstep(-.18,.36,r.y));
+    vec3 orm=texture(wearMap,vec2(localPos.x+localPos.z,localPos.y)*.63).rgb;
+    f=mix(f,.69,orm.b*.5);
+    float dirt=.5+.5*sin(312.*localPos.x+sin(localPos.z*70.));
+    lit=mix(lit,env,vP==1?.6:f)+uLcol*pow(max(dot(r,uLdir),0.),80.)*sh;
+    lit*=mix(1.,orm.r,.34)*(1.-.19*dirt*(1.-smoothstep(.4,1.,localPos.y)));
+    vec3 halfV=normalize(v+uLdir);
+    float nh=max(dot(halfV,nn),0.),a=max(.08,orm.g*orm.g);
+    float t=nh*nh*(a*a-1.)+1.;
+    lit+=uLcol*sh*.012*a*a/(t*t+.0003);
+  }
+  if(vP==1){
+    float border=smoothstep(.62,.74,abs(localPos.z));
+    lit=mix(lit,vec3(.038,.041,.052),border*.8);
+    if(localPos.x<-.65)lit*=.9+.1*smoothstep(.04,.21,fract(localPos.y*15.));
+  }
+  if(vP==4){
+    float side=localPos.z;
+    if(abs(side)<.43&&autoLight.x>.5)lit=vec3(1.6,1.55,1.35);
+    if(side*autoLight.y>.54)lit=vec3(2.,.68,.04);
+    if(abs(localPos.y-1.14)<.033)lit*=.44;
+  }
+  if(vP==6&&localPos.x< -1.03&&abs(localPos.z)<.28&&abs(localPos.y-.7)<.1){
+    lit=vec3(.82,.8,.72);
+    if(abs(localPos.y-.7)<.06&&fract(localPos.z*18.)<.46)lit*=.18;
+  }
+  if(vP==0&&abs(localPos.z)>.75)lit*=1.-autoLight.z*.65*step(.97,fract(localPos.y*26.+sin(localPos.x*14.)));
+  if(vP==3)lit*=.4+.6*step(.45,fract(atan(localPos.y-.435,(abs(localPos.x)-.60)*2.75)*.96));
   outC = fogged(lit);
 }`;
 
@@ -963,6 +1084,14 @@ const SH_SKY_F = `#version 300 es
 precision mediump float;
 in vec3 vDir;
 uniform vec3 uZen, uHor, uLdir, uGlow;
+uniform highp vec2 uCloud;
+highp float humidity(highp vec2 p){
+  return fract(sin(dot(mod(p,85.),vec2(113.19,76.35)))*17483.71);
+}
+highp float cloudNoise(highp vec2 p){
+  highp vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(humidity(i),humidity(i+vec2(1,0)),f.x),mix(humidity(i+vec2(0,1)),humidity(i+1.),f.x),f.y);
+}
 out vec4 outC;
 void main() {
   vec3 d = normalize(vDir);
@@ -976,7 +1105,12 @@ void main() {
   c = mix(c, uHor, clamp(-d.y * 6.0, 0.0, 1.0));
   // the sun's or moon's own glow spread into the air around it
   float g = pow(max(dot(d, uLdir), 0.0), 5.0);
-  outC = vec4(c + uGlow * g, 1.0);
+  if(up>.005&&uCloud.x>.01){
+    highp vec2 p=d.xz/(up+.11)*1.15+vec2(.012,.004)*uCloud.y;
+    float n=cloudNoise(p)*.6+cloudNoise(2.4*p)*.26+cloudNoise(5.1*p)*.14;
+    c=mix(c,uHor*(.52+.48*n),smoothstep(.13,.69,n)*uCloud.x*smoothstep(.0,.13,up));
+  }
+  outC = vec4(c + uGlow * g*(1.-.85*uCloud.x), 1.0);
 }`;
 
 /* The shadow pass. Position in, depth out, nothing else — the fragment shader
@@ -1060,6 +1194,8 @@ function initGL3() {
 /* A lost context takes every buffer, texture and program with it. Drop the lot
    and let the next frame notice G3.ready is false and build it again. */
 function glContextLost() {
+  CityFX.wear=null;
+  CityFX.prog=CityFX.mirror=CityFX.scene=CityFX.post=null;
   G3.ready = false;
   G3.cells.clear();
   G3.cars = G3.fxm = null;
@@ -1180,10 +1316,8 @@ function ribbon(o, pts, w, pal, lift, x0, z0, x1, z1) {
 /* The dashed centre line, as real dashes. Only on roads wide enough to have one,
    which is the same test the 2D renderer makes. */
 function dashes(o, pts, lift, x0, z0, x1, z1) {
-  // the same dash and the same width the 2D renderer strokes: 0.55 m of paint,
-  // not the 0.7 the first pass used, which three metres from the camera is a
-  // yellow runway rather than a centre line
-  const ON = 3.2, OFF = 5.4, HW = .275;
+  // A narrow 17 cm stripe at real road scale.
+  const ON = 3.2, OFF = 5.4, HW = .085;
   for (let i = 1; i < pts.length; i++) {
     const ax = pts[i - 1].x, az = pts[i - 1].y, bx = pts[i].x, bz = pts[i].y;
     const mx = (ax + bx) * .5, mz = (az + bz) * .5;
@@ -2084,7 +2218,7 @@ function buildCell(kx, kz) {
   const rs = roadsIn(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
   for (const r of rs) ribbon(gnd, r.pts, r.w + 2.4, PAL_KERB, .12, x0, z0, x1, z1);
   for (const r of rs) ribbon(gnd, r.pts, r.w, r.w >= 11 ? PAL_BIG : PAL_ROAD, .18, x0, z0, x1, z1);
-  for (const r of rs) if (r.w >= 9) dashes(gnd, r.pts, .24, x0, z0, x1, z1);
+  for (const r of rs) if (r.w >= 8) dashes(gnd, r.pts, .24, x0, z0, x1, z1);
 
   /* THE BUILDINGS. Walls with a real outward normal — which is what replaces the
      2D renderer's trick of multiplying every wall colour by 0.17 to imply a
@@ -2340,7 +2474,7 @@ function buildCell(kx, kz) {
 
   if (!isFinite(ymin)) { ymin = 0; ymax = 1; }
   return {
-    kx, kz, x0, z0, x1, z1, y0: ymin - 2, y1: ymax + 2,
+    sites:citySites(rs,bs,x0,z0,x1,z1), kx, kz, x0, z0, x1, z1, y0: ymin - 2, y1: ymax + 2,
     gnd: GL.mesh(new Float32Array(gnd), [[G3.gnd.a.aPos, 3], [G3.gnd.a.aNrm, 3], [G3.gnd.a.aPal, 1]]),
     /* One attribute layout for both, because they are the same vertices drawn by
        two builds of the same shader — and because the slots are bound to fixed
@@ -2971,7 +3105,7 @@ function camera3D(dt) {
      cam.x/cam.y run up to 26 metres ahead at speed, so an eye placed relative to
      THEM ends up on the bonnet at exactly the moment you most want to see where
      you are going. */
-  const tx = cam.x, tz = cam.y, ty = cz + 2.4;
+  let tx = cam.x, tz = cam.y, ty = cz + 2.4;
   let ex = c.x - Math.cos(C.h) * C.d, ez = c.y - Math.sin(C.h) * C.d;
   /* The eye may never go under the hill behind you. On a climb the ground
      immediately behind the car is higher than the car, and an eye at a fixed
@@ -2982,9 +3116,26 @@ function camera3D(dt) {
     const s = cam.shake * .9;
     ex += rand(-1, 1) * s; ey += rand(-1, 1) * s; ez += rand(-1, 1) * s;
   }
+  const forward=CityFX.camera!=='chase';
+  if(forward){
+    const hood=CityFX.camera==='hood', dx=Math.cos(c.h),dz=Math.sin(c.h);
+    ex=c.x+dx*(hood?1.48:.12);ez=c.y+dz*(hood?1.48:.12);ey=cz+(hood?1.28:1.47);
+    tx=ex+dx*18;tz=ez+dz*18;ty=ey-.67+9*(c.dip||0);
+  }else{
+    ey+=4*(c.dip||0);
+    let allowed=1;
+    for(let i=1;i<24;i++){
+      const f=i/24;
+      if(insideBuilding(lerp(c.x,ex,f),lerp(c.y,ez,f))){allowed=Math.max(.08,f-.065);break}
+    }
+    C.clearance=Math.min(allowed,lerp(C.clearance??1,allowed,decay(4,dt)));
+    ex=lerp(c.x,ex,C.clearance);ez=lerp(c.y,ez,C.clearance);
+    if(C.clearance<.45){tx+=Math.cos(C.h)*4;tz+=Math.sin(C.h)*4}
+  }
+  C.fov=1.02+(CityFX.speedFov?.19*k:0);
   C.ex = ex; C.ey = ey; C.ez = ez;
   M4.lookAt(G3.V, ex, ey, ez, tx, ty, tz, 0, 1, 0);
-  M4.perspective(G3.Pm, 1.02, Math.max(VW, 1) / Math.max(VH, 1), 1.0, VIEW3 + CELL3);
+  M4.perspective(G3.Pm, C.fov, Math.max(VW, 1) / Math.max(VH, 1), 1.0, VIEW3 + CELL3);
   M4.mul(G3.VP, G3.Pm, G3.V);
   frustumOf(G3.VP, G3.planes);
 }
@@ -2999,7 +3150,7 @@ function camera3D(dt) {
    Snapping the projection to whole texels pins the grid to the world instead,
    and the crawling stops dead. */
 function shadowView() {
-  const th = SKY[themeName] || SKY.dusk;
+  const th = CityFX.sky || SKY[themeName] || SKY.dusk;
   const ld = th.ld;
   const l = Math.hypot(ld[0], ld[1], ld[2]) || 1;
   const Lx = ld[0] / l, Ly = ld[1] / l, Lz = ld[2] / l;
@@ -3069,9 +3220,10 @@ function render3D() {
   const now = performance.now();
   const dt = clamp((now - last3) / 1000, 0.001, 0.1);
   last3 = now;
+  cityAdapt(dt);
 
   camera3D(dt);
-  shadowView();
+  CityFX.sky=citySky(dt);shadowView();
   syncIndex3();
 
   /* The radar is shared with the 2D view and rotates with `rot`, so the same
@@ -3081,7 +3233,7 @@ function render3D() {
   cs = Math.cos(rot); sn = Math.sin(rot);
   HX = VW / 2; HY = VH / 2;
 
-  const th = SKY[themeName] || SKY.dusk;
+  const th = CityFX.sky || SKY[themeName] || SKY.dusk;
   const ld = th.ld, ll = Math.hypot(ld[0], ld[1], ld[2]) || 1;
   const LD = [ld[0] / ll, ld[1] / ll, ld[2] / ll];
 
@@ -3123,6 +3275,7 @@ function render3D() {
   }
 
   /* ---- everything that moves, rebuilt every frame ---- */
+  cityPrepare(gl,draw);
   const dyn = [];
   const R2 = 420 * 420;
   const near = o => dist2(o.x, o.y, cam.x, cam.y) < R2;
@@ -3135,7 +3288,7 @@ function render3D() {
      most of the cars on screen — never pays for a windscreen. */
   const meshCars = [];
   const addCar = q => {
-    if (!near(q)) return;
+    if (!near(q)||q===P.car&&CityFX.camera!=='chase') return;
     const col = carColour(q);
     carBox(q, BOXTMP);
     const liv = q.livery || (q.kind === 'cop' ? 'police' : null);
@@ -3157,7 +3310,7 @@ function render3D() {
     if (liv === 'lorry') { pushLorry(dyn, BOXTMP, col); return; }
     if (liv === 'bus') { pushBus(dyn, BOXTMP, col); return; }
     if (!G3.plainCars && G3.carVao && dist2(q.x, q.y, cam.x, cam.y) < WHEEL_R2)
-      meshCars.push({ src: BOXTMP.slice(), col });
+      meshCars.push({ src: BOXTMP.slice(), col,car:q });
     else pushCar(dyn, BOXTMP, col[0], col[1], col[2], false);
     // the livery goes into the plain stream either way — it is the same eight
     // corners, so it lands on the detailed body and the distant one alike
@@ -3185,7 +3338,7 @@ function render3D() {
      problem is a lit surface sampling its own depth and deciding it is behind
      itself; nudging the depths away during the pass that WRITES them fixes it
      once, for every receiver, instead of at every place that reads. */
-  if (G3.sm) {
+  if (G3.sm && CityFX.shadows) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, G3.sm.fb);
     gl.viewport(0, 0, G3.sm.size, G3.sm.size);
     gl.depthMask(true);
@@ -3253,6 +3406,7 @@ function render3D() {
   }
 
   /* ---- pass two: the world as you see it ---- */
+  cityBegin(gl);
   gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
   gl.clearColor(th.sky[0], th.sky[1], th.sky[2], 1);
   gl.depthMask(true);
@@ -3268,7 +3422,7 @@ function render3D() {
      right, up and backward, expressed as rows — scaled so the interpolated
      vector through a pixel is that pixel's world-space view ray. */
   {
-    const tanY = Math.tan(1.02 / 2), tanX = tanY * Math.max(VW, 1) / Math.max(VH, 1);
+    const tanY = Math.tan(G3.cam.fov / 2), tanX = tanY * Math.max(VW, 1) / Math.max(VH, 1);
     const V = G3.V;
     const B = new Float32Array([
       V[0] * tanX, V[4] * tanX, V[8] * tanX,
@@ -3277,6 +3431,7 @@ function render3D() {
     ]);
     gl.useProgram(G3.sky.p);
     gl.uniformMatrix3fv(G3.sky.u.uCamB, false, B);
+    gl.uniform2f(G3.sky.u.uCloud,CityFX.cloud,CityFX.clock);
     gl.uniform3fv(G3.sky.u.uZen, th.zen);
     gl.uniform3fv(G3.sky.u.uHor, th.sky);
     gl.uniform3fv(G3.sky.u.uLdir, LD);
@@ -3300,14 +3455,42 @@ function render3D() {
     gl.uniform3fv(pr.u.uLcol, th.lc);
     gl.uniform3fv(pr.u.uAmb, th.amb);
     gl.uniform3fv(pr.u.uFog, th.sky);
-    gl.uniform2f(pr.u.uFogR, FOG0, VIEW3);
+    gl.uniform2f(pr.u.uFogR, CityFX.haze?lerp(FOG0,7,CityFX.fog):FOG0,CityFX.haze?lerp(VIEW3,136,CityFX.fog):VIEW3);
     gl.uniform1i(pr.u.uShadow, 0);
-    const on = G3.sm && !G3.noShadow;
+    const on = G3.sm && CityFX.shadows && !G3.noShadow;
     gl.uniform2f(pr.u.uSmap, on ? 1 / G3.sm.size : 0, on ? 1 : 0);
   };
 
+  gl.activeTexture(gl.TEXTURE3);
+  const gt = grimeTexture();
+  const useLit = prog => {
+    gl.useProgram(prog.p);
+    setCommon(prog);
+    gl.uniform3fv(prog.u.uGlass, th.glass);
+    gl.uniform3fv(prog.u.uWinCol, th.win);
+    gl.uniform1f(prog.u.uWinK, CityFX.lights?th.winK:0);
+    gl.uniform1f(prog.u.uGlassE, th.glassE);
+    gl.uniform1f(prog.u.uWinMin, G3.noWin ? 1e9 : WIN_MIN_H);
+    gl.uniform1f(prog.u.uLowH, G3.noShop ? 0 : LOW_H);
+    gl.uniform1f(prog.u.uPaint, 0);            // masonry: the theme's light makes it
+    /* SET EVEN WHEN THERE IS NOTHING TO BIND. A sampler uniform defaults to unit
+       0, and unit 0 holds the shadow map — a sampler2D and a sampler2DShadow
+       pointing at the same unit is an INVALID_OPERATION at draw time in WebGL2,
+       whether or not the shader ever reaches the sample. So uGrime always names a
+       unit of its own, and an empty one reads as WebGL's default black texture
+       that nothing samples because uGrimeK is zero. */
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, gt);
+    gl.uniform1i(prog.u.uGrime, 3);
+    gl.uniform1f(prog.u.uGrimeK, gt && !G3.noGrime ? GRIME_K : 0);
+  };
+  const mirror=cityMirror(gl,draw,th,useLit);
   gl.useProgram(G3.gnd.p);
+  cityRoad(gl,G3.gnd.u,mirror);
   setCommon(G3.gnd);
+  gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,CityFX.tex);
+  gl.uniform1i(G3.gnd.u.grain,4);gl.uniform1f(G3.gnd.u.materials,+CityFX.materials);
+  gl.uniform3f(G3.gnd.u.eye,G3.cam.ex,G3.cam.ey,G3.cam.ez);
   gl.uniform1f(G3.gnd.u.uShadowK, th.shadowK);
   const P8 = new Float32Array(24);
   const put = (i, c3) => { P8[i * 3] = c3[0]; P8[i * 3 + 1] = c3[1]; P8[i * 3 + 2] = c3[2]; };
@@ -3333,28 +3516,6 @@ function render3D() {
      same, which is why it is said once here and applied to whichever is asked
      for. Attribute slots are bound to fixed numbers before linking, so a cell's
      vertex array feeds either program. */
-  const gt = grimeTexture();
-  const useLit = prog => {
-    gl.useProgram(prog.p);
-    setCommon(prog);
-    gl.uniform3fv(prog.u.uGlass, th.glass);
-    gl.uniform3fv(prog.u.uWinCol, th.win);
-    gl.uniform1f(prog.u.uWinK, th.winK);
-    gl.uniform1f(prog.u.uGlassE, th.glassE);
-    gl.uniform1f(prog.u.uWinMin, G3.noWin ? 1e9 : WIN_MIN_H);
-    gl.uniform1f(prog.u.uLowH, G3.noShop ? 0 : LOW_H);
-    gl.uniform1f(prog.u.uPaint, 0);            // masonry: the theme's light makes it
-    /* SET EVEN WHEN THERE IS NOTHING TO BIND. A sampler uniform defaults to unit
-       0, and unit 0 holds the shadow map — a sampler2D and a sampler2DShadow
-       pointing at the same unit is an INVALID_OPERATION at draw time in WebGL2,
-       whether or not the shader ever reaches the sample. So uGrime always names a
-       unit of its own, and an empty one reads as WebGL's default black texture
-       that nothing samples because uGrimeK is zero. */
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, gt);
-    gl.uniform1i(prog.u.uGrime, 3);
-    gl.uniform1f(prog.u.uGrimeK, gt && !G3.noGrime ? GRIME_K : 0);
-  };
   const drawLit = key => {
     let tris = 0;
     for (const cell of draw) if (cell[key]) {
@@ -3375,6 +3536,7 @@ function render3D() {
     useLit(G3.litGate);
     G3.gateTris = Math.round(drawLit('litG'));
   }
+  cityDraw(gl,G3.VP,th);
   useLit(G3.lit);
   drawLit('lit');
   drawLit('wood');
@@ -3492,6 +3654,8 @@ function render3D() {
   if (meshCars.length && G3.carVao) {
     gl.useProgram(G3.car.p);
     setCommon(G3.car);
+    gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,CityFX.wear);
+    gl.uniform1i(G3.car.u.wearMap,7);
     // everything but the paint is the same on every car in the city, so the tail
     // of the palette is uploaded once and only slot zero moves
     for (let i = 1; i < CAR_PAL.length; i++) {
@@ -3508,6 +3672,12 @@ function render3D() {
       gl.uniformMatrix3fv(G3.car.u.uNM, false, CARM.nm);
       CARM.pal[0] = q.col[0]; CARM.pal[1] = q.col[1]; CARM.pal[2] = q.col[2];
       gl.uniform3fv(G3.car.u.uCarPal, CARM.pal);
+      const car=q.car, damage=clamp(1-car.hp/100,0,1);
+      gl.uniform3f(G3.car.u.wheels,car.spinAngle||0,(car.steer||0)*.42,damage);
+      gl.uniform3f(G3.car.u.autoLight,+!!car.backing,CityFX.lights&&Math.abs(car.steer)>.5&&SIMT%1<.48?Math.sign(car.steer):0,damage);
+      gl.uniform1f(G3.car.u.lampPower,CityFX.lights?1+CityFX.night*.55+(q.car.braking?1.3:0):.55);
+      gl.uniform1f(G3.car.u.lacquer,+CityFX.materials);
+      gl.uniform3f(G3.car.u.viewCar,G3.cam.ex-CARM.m[12],G3.cam.ey-CARM.m[13],G3.cam.ez-CARM.m[14]);
       gl.drawArrays(gl.TRIANGLES, 0, G3.carN);
       G3.tris += G3.carN / 3;
     }
@@ -3555,6 +3725,7 @@ function render3D() {
       add.push(x + rx * a + ux * b, y + ry * a + uy * b, z + rz * a + uz * b, cr, cg, cb, ca, a, b);
   };
 
+  cityAtmosphere(bill,c);
   /* THE SUN, OR THE MOON. Placed along the light direction, so it is genuinely
      where the shading says it is — walk round a building at dusk and the moon is
      on the side the shadows point away from, because both read the same vector.
@@ -3738,11 +3909,13 @@ function render3D() {
   gl.disable(gl.BLEND);
   gl.bindVertexArray(null);
 
+  cityFinish(gl);
   trimCells();
 
   /* ---- the 2D canvas on top, for everything that is not the world ---- */
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.clearRect(0, 0, VW, VH);
+  if(CityFX.camera!=='chase')cityCabin(c);
   drawArrow();
   drawHUD();
   drawMini();
@@ -3777,7 +3950,7 @@ function resize3D() {
   if (!el || !GL.gl) return;
   // same rule as the 2D canvases: assigning either dimension clears the buffer,
   // so a resize that changes nothing must write nothing
-  const w = Math.floor(VW * DPR), h = Math.floor(VH * DPR);
+  const w = Math.max(1,Math.floor(VW*DPR*CityFX.scale)), h = Math.max(1,Math.floor(VH*DPR*CityFX.scale));
   if (el.width !== w) el.width = w;
   if (el.height !== h) el.height = h;
 }

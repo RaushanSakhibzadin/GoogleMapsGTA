@@ -123,10 +123,10 @@ function softShade(col, nx, ny, nz, th) {
    correct for a convex box and costs one dot product per wall. */
 function render3DSoft() {
   const g = ctx;
-  const th = SKY[themeName] || SKY.dusk;
   const now = performance.now();
   const dt = clamp((now - (SOFT.last || now)) / 1000, 0.001, 0.1);
   SOFT.last = now;
+  const th=citySky(dt);
   SOFT.tris = 0; SOFT.drawn = 0;
 
   camera3D(dt);
@@ -202,6 +202,7 @@ function render3DSoft() {
     if (it.tree) { softTree(g, th, it.tree); continue; }
     if (it.car) { softCar(g, th, it.car, box); continue; }
     const b = it.b;
+    if(!boxInFrustum(G3.planes,b.bb.x0,terrainH(b.cx,b.cy)-10,b.bb.y0,b.bb.x1,terrainH(b.cx,b.cy)+b.h+2,b.bb.y1))continue;
     const n = b.pts.length;
     let base = Infinity;
     for (const p of b.pts) base = Math.min(base, terrainH(p.x, p.y));
@@ -229,6 +230,7 @@ function render3DSoft() {
     if (rv.length >= 9) softPoly(g, rv, softShade(rc, 0, 1, 0, th));
   }
 
+  if(CityFX.camera!=="chase")cityCabin(P.car);
   SOFT.on = true;
 }
 
@@ -372,7 +374,7 @@ function softCarList() {
   };
   for (const q of traffic) push(q);
   for (const q of cops) push(q);
-  push(P.car);
+  if(CityFX.camera==="chase")push(P.car);
   return all;
 }
 function softCar(g, th, q, box) {

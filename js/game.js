@@ -798,19 +798,26 @@ async function runRetry(kind) {
    allowed to touch the world. A failed retry leaves the player exactly where
    they were, driving the fallback, none the wiser. */
 async function retryCity() {
-  const want = RETRY.city;
+  const want = RETRY.city, gen=loadGen;
   let lat = want.lat, lon = want.lon, name = want.label || want.query;
   if (lat == null) {
     const g = await geocode(want.query);
     lat = g.lat; lon = g.lon; name = g.name;
   }
-  const gen = loadGen;
-  // the projection has to move before the reply can be parsed into metres
+  // Keep the active projection intact during both network waits.
+  const stale=()=>gen!==loadGen||state==='menu'||RETRY.city!==want;
+  if(stale())return false;
+  const session=newSession();
+  let elements;
+  try{elements=await fetchStreets(lat,lon,()=>{},()=>{},session)}
+  finally{sessAbort(session)}
+  if(stale())return false;
+  // Projection changes and parsing are now one synchronous operation.
   const prev = { lat0: GEO.lat0, lon0: GEO.lon0, mLat: GEO.mLat, mLon: GEO.mLon };
   setOrigin(lat, lon);
   let data;
   try {
-    data = parseOSM(await fetchStreets(lat, lon, () => {}, () => {}));
+    data = parseOSM(elements);
     if (!data.roads.length) throw new Error('nothing is mapped there');
   } catch (err) {
     // put the projection back, or the city we are still driving moves under us
@@ -890,16 +897,19 @@ function updateRetries() {
   const kind = retryWanted();
   if (!kind) { RETRY.at = 0; return; }
 
+  const generation=loadGen;
   RETRY.busy = true;
   RETRY.n++;
   RETRY.at = Date.now() + RETRY_DELAYS[Math.min(RETRY.n, RETRY_DELAYS.length - 1)];
   runRetry(kind)
     .then(ok => {
+      if(generation!==loadGen)return;
       RETRY.log.push({ kind, ok: !!ok, at: Date.now() });
       // it worked, so whatever is missing next gets a fresh set of attempts
       if (ok) { RETRY.n = 0; RETRY.at = retryWanted() ? Date.now() + RETRY_DELAYS[0] : 0; }
     })
     .catch(err => {
+      if(generation!==loadGen)return;
       RETRY.log.push({ kind, ok: false, why: err && err.message });
       console.warn('retry ' + kind + ':', err && err.message);
     })
@@ -2275,6 +2285,7 @@ function updateNav(dt) {
 
 /* ------------------------------ 12. update ------------------------------ */
 function update(dt) {
+  if(MODE3D&&!SOFT3D&&CityFX.signals&&W.roads&&P.car)cityJunctions();
   const c = P.car;
   const inp = P.dead ? { steer: 0, gas: 0, brake: 1, hand: 0 } : readInput();
 
@@ -2847,6 +2858,7 @@ function updateTraffic(t, dt) {
     brake = Math.random() < .5 ? 1 : 0;
   }
 
+  if(MODE3D&&!SOFT3D&&citySignalStop(t)){brake=spd>.45?1:0;throttle=0;if(!brake){t.vx=0;t.vy=0;t.brakeT=t.gasT=0}}
   drive(t, brake ? 0 : throttle, brake, steer, 0, dt);
   fence(t);
   wallStop(t);

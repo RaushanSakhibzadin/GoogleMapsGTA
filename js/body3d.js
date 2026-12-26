@@ -297,7 +297,7 @@ function landCar(c, gz) {
    4-7 the roof directly above each. */
 function carBox(c, out) {
   const a = carAxes(c);
-  const pitch = c.pitch || 0, roll = c.roll || 0;
+  const pitch = (c.pitch||0)+(c.dip||0), roll = (c.roll||0)+(c.lean||0);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
   const cr = Math.cos(roll), sr = Math.sin(roll);
   // forward, tilted nose-up by pitch

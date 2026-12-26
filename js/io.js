@@ -26,6 +26,7 @@ addEventListener('keydown', e => {
   if (typing(e)) return;
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
   keys[e.key.toLowerCase()] = 1;
+  if(e.repeat&&['escape','m','n','v'].includes(e.key.toLowerCase()))return;
   // Esc closes the map if it's open, rather than stacking a pause card behind it
   if (e.key === 'Escape') state === 'map' ? closeMap() : togglePause();
   if (e.key.toLowerCase() === 'm' && (state === 'play' || state === 'map'))
@@ -556,6 +557,7 @@ function readInput() {
 
 /* ------------------------------ 7. audio ------------------------------ */
 const SFX = (() => {
+  let roadNoise;
   let ac = null, eng = null, engGain = null, engFilt = null, started = false;
   let sirenOsc = null, sirenGain = null, sirenT = 0;
   /* ONE BUS THAT EVERYTHING GOES THROUGH.
@@ -658,6 +660,12 @@ const SFX = (() => {
     master = ac.createGain();
     master.gain.value = volume();
     master.connect(ac.destination);
+    const loopNoise=ac.createBufferSource(),low=ac.createBiquadFilter();
+    loopNoise.buffer=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+    const samples=loopNoise.buffer.getChannelData(0);
+    for(let i=0;i<samples.length;i++)samples[i]=Math.random()*2-1;
+    loopNoise.loop=true;low.frequency.value=1250;roadNoise=ac.createGain();roadNoise.gain.value=0;
+    loopNoise.connect(low);low.connect(roadNoise);roadNoise.connect(master);loopNoise.start();
     /* Rebuild on the way back out of an interruption as well as on the timer:
        Safari fires this when the session is taken and again when it is handed
        back, which is earlier than any visibility event arrives. */
@@ -677,6 +685,7 @@ const SFX = (() => {
   }
   function engine(rpm, load) {
     if (!ac) return;
+    roadNoise.gain.setTargetAtTime(CityFX.ambience&&state==="play"?.038*CityFX.wet+rpm*.027:0,ac.currentTime,.19);
     engGain.gain.setTargetAtTime(0.055 + load * 0.05, ac.currentTime, .08);
     eng.frequency.setTargetAtTime(48 + rpm * 150, ac.currentTime, .06);
     engFilt.frequency.setTargetAtTime(420 + rpm * 1500, ac.currentTime, .1);

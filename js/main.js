@@ -14,7 +14,7 @@ function loop(t) {
   lastT = t;
   if (dt > .25) dt = .25;              // tabbed away — don't explode
   // fixed-ish stepping keeps the physics stable on slow frames
-  acc += dt;
+  acc = Math.min(acc + dt, 6 / 60); // bound recovery after sustained slow rendering
   const step = 1 / 60;
   let guard = 0;
   const tU = performance.now();

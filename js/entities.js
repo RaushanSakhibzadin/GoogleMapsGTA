@@ -475,6 +475,12 @@ function pedHold(p) {
 }
 
 function walkPed(p, dt) {
+  if(CityFX.crossings&&p.crossing){
+    const q=p.crossing,dx=q.x-p.x,dy=q.y-p.y,d=Math.hypot(dx,dy);
+    if(d<.3){p.side*=-1;p.crossing=null;return}
+    if(nearTraffic(p.x,p.y).some(t=>dist2(t.x,t.y,p.x,p.y)<12))return;
+    p.x+=dx*dt*1.9/d;p.y+=dy*dt*1.9/d;p.h=Math.atan2(dy,dx);p.step+=dt*5;return;
+  }
   const q = pedWalkPoint(p.road, p.idx, p.dir, p.side);
   if (!q) {                                  // the way was streamed out from under them
     const n = roadPoint(p.x, p.y, 0, 260) || roadPoint(p.x, p.y, 0, 600);
@@ -485,6 +491,10 @@ function walkPed(p, dt) {
   let dx = q.x - p.x, dy = q.y - p.y;
   const d = Math.hypot(dx, dy) || 1e-6;
   if (d < 1.2) {
+    const node=CityFX.nodes?.get(cityNodeKey(p.road.pts[p.idx]||q));
+    if(MODE3D&&!SOFT3D&&CityFX.crossings&&CityFX.signals&&node&&p.lastCross!==node&&cityRed(node,Math.atan2(q.hy,q.hx))&&hash2(q.x,q.y)<.35){
+      p.lastCross=node;p.crossing=pedWalkPoint(p.road,p.idx,p.dir,-p.side);return;
+    }
     // arrived at this node: on to the next one, or turn round at the end
     const next = p.idx + p.dir;
     if (next < 0 || next >= p.road.pts.length) {
@@ -649,14 +659,24 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
   c.gasT += ((throttle ? 1 : 0) - c.gasT) * decay(throttle ? 5.5 : 8, dt);
   c.brakeT += ((brake ? 1 : 0) - c.brakeT) * decay(brake ? 11 : 14, dt);
 
+  const wet=CityFX.wetGrip&&c.road?CityFX.wet:0;
+  c.braking=brake&&vf>.8;c.backing=vf<-.8;
+  c.spinAngle=((c.spinAngle||0)+vf*dt/.315)%(2*Math.PI);
+  const ax=clamp((vf-(c.lastForward??vf))/dt,-14,14);
+  c.lastForward=vf;
+  const pitchTarget=CityFX.suspension&&!c.air?ax*.0032:0;
+  c.springV=((c.springV||0)+(pitchTarget-(c.dip||0))*105*dt)*Math.exp(-12*dt);
+  c.dip=(c.dip||0)+c.springV*dt;
+  c.lean=lerp(c.lean||0,CityFX.suspension&&!c.air?clamp(c.steer*vf*.003,-.075,.075):0,decay(6,dt));
+  const sim=CityFX.simDrive&&c.kind==='player';
   // Constant engine force against linear drag, with a hard ceiling. The old model
   // faded the engine out as (1 - v/top) while drag kept pulling, so top speed was
   // an asymptote you could never actually reach — 46 m/s on paper, 38 in practice.
-  if (c.gasT > .002) vf += c.accel * dt * c.gasT * (vf < 0 ? 2.2 : 1);
-  if (c.brakeT > .002) vf -= (vf > .8 ? c.accel * 1.9 : c.accel * .55) * dt * c.brakeT;
+  if (c.gasT > .002) vf += (sim?9.4:c.accel) * (1-.18*wet) * dt * c.gasT * (vf < 0 ? 2.2 : 1);
+  if (c.brakeT > .002) vf -= (sim?(vf>.8?12:4):(vf > .8 ? c.accel * 1.9 : c.accel * .55)) * (1-.26*wet) * dt * c.brakeT;
   if (!throttle && !brake) vf -= vf * decay(.9, dt);                 // engine braking
 
-  vf -= vf * decay(c.road ? .32 : stray ? STRAY_DRAG : 1.5, dt);   // drag / rough ground
+  vf -= vf * decay(c.road ? (sim?.06+.00055*Math.abs(vf):.32) : stray ? STRAY_DRAG : 1.5, dt);   // drag / rough ground
   if (hand) vf -= vf * decay(.5, dt);        // a locked rear axle scrubs speed
   if (flipped) vf -= vf * decay(3.4, dt);    // bodywork on tarmac is not a tyre
 
@@ -683,7 +703,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
      Through a committed 180 it is released almost entirely, so the car keeps the
      momentum it went in with and travels its original line while the nose comes
      round — that is the difference between a drift and a pirouette. */
-  const lat = c.spin ? .3 : hand ? 1.7 : (c.road ? 9.5 : 6.5);
+  const lat = c.spin ? .3 : hand ? 1.7 : (c.road ? 9.5*(1-.38*wet) : 6.5);
   vl -= vl * decay(lat, dt);
 
   const spd = Math.abs(vf);
@@ -703,7 +723,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
      turn, the way a real rack self-centres. c.steer was already on every car and
      had never been used for anything. */
   c.steer += (steerIn - c.steer) * decay(Math.abs(steerIn) > Math.abs(c.steer) ? 7 : 11, dt);
-  const yaw = c.steer * c.turn * auth * rolling;
+  const yaw = c.steer * c.turn * auth * rolling * (sim?clamp(13/Math.max(1,Math.abs(vf)),.24,1):1);
 
   /* REVERSING, AND WHOSE IDEA OF IT.
    *

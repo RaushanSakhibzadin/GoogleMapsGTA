@@ -1273,3 +1273,8 @@ body.theme-day .pad{background:rgba(255,255,255,.42);border-color:rgba(24,18,32,
     text-align:left;max-width:calc(50vw - var(--miniS) - 40px);
     font-size:clamp(15px,3.6dvh,20px)}
 }
+#citySettings{font:600 14px/1.5 var(--ui);touch-action:pan-y}
+#citySettings summary{cursor:pointer;padding:6px 0}
+#citySettings label{display:flex;justify-content:space-between;align-items:center;min-height:34px;border-top:1px solid #dde0eb}
+#citySettings input{width:19px;height:19px;accent-color:#b00076}
+#citySettings select{background:#f3f3f8;color:#171625;padding:4px;border:1px solid #ccc;border-radius:5px}

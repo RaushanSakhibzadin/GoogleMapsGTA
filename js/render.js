@@ -25,6 +25,8 @@ function toScreen2D(wx, wy) {
   return [HX + dx * cs - dy * sn, HY + dx * sn + dy * cs];
 }
 
+// Roads are immutable after projection. Weak keys release paths on tile eviction.
+const roadPaths2D=new WeakMap();
 function render2D() {
   const c = P.car;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -57,11 +59,22 @@ function render2D() {
 
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   const stroke = (r, w, col) => {
-    ctx.beginPath(); ctx.moveTo(r.pts[0].x, r.pts[0].y);
-    for (let i = 1; i < r.pts.length; i++) ctx.lineTo(r.pts[i].x, r.pts[i].y);
-    ctx.lineWidth = w; ctx.strokeStyle = col; ctx.stroke();
+    let path=roadPaths2D.get(r);
+    if(!path){
+      path=new Path2D();
+      path.moveTo(r.pts[0].x,r.pts[0].y);
+      for(let i=1;i<r.pts.length;i++)path.lineTo(r.pts[i].x,r.pts[i].y);
+      roadPaths2D.set(r,path);
+    }
+    ctx.lineWidth = w; ctx.strokeStyle = col; ctx.stroke(path);
   };
-  const visRoads = roadsIn(cam.x - viewR, cam.y - viewR, cam.x + viewR, cam.y + viewR);
+  const visRoads = roadsIn(cam.x - viewR, cam.y - viewR, cam.x + viewR, cam.y + viewR).filter(r=>{
+    const b=r.bb,dx=(b.x0+b.x1)*.5-cam.x,dy=(b.y0+b.y1)*.5-cam.y;
+    const rx=(b.x1-b.x0)*.5,ry=(b.y1-b.y0)*.5,m=r.w*.5+3;
+    const x=(dx*cs-dy*sn)*cam.s+HX,y=(dx*sn+dy*cs)*cam.s+HY;
+    const w=(rx*Math.abs(cs)+ry*Math.abs(sn)+m)*cam.s,h=(rx*Math.abs(sn)+ry*Math.abs(cs)+m)*cam.s;
+    return x>=-w&&x<=VW+w&&y>=-h&&y<=VH+h;
+  });
   for (const r of visRoads) stroke(r, r.w + 3.4, PAL.case);            // shadow under the kerb
   for (const r of visRoads) stroke(r, r.w + 1.8, PAL.kerb);            // pavement
   for (const r of visRoads) stroke(r, r.w, r.w >= 11 ? PAL.roadBig : PAL.road);
