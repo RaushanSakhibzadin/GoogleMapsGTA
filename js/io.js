@@ -74,6 +74,12 @@ function padAt(x, y) {
   }
   return null;
 }
+// Settings can cover the pads during play. Touch.target stays with the
+// original control even while a finger scrolls or the panel closes.
+function padForTouch(t) {
+  if (t.target?.closest?.('#mix, #mixBtn')) return null;
+  return padAt(t.clientX, t.clientY);
+}
 function syncTouches(e) {
   /* THE PADS ONLY DRIVE WHEN THERE IS SOMETHING TO DRIVE.
    *
@@ -108,7 +114,7 @@ function syncTouches(e) {
   const boxes = padBoxes || measurePads();
   const next = { l: 0, r: 0, a: 0, b: 0, h: 0 };
   for (const t of e.touches) {
-    const p = padAt(t.clientX, t.clientY);
+    const p = padForTouch(t);
     if (p) next[p.prop] = 1;
   }
   /* WHICH PADS ARE HELD IS EVERY FINGER; WHOSE EVENT THIS IS IS ONLY THE ONES
@@ -120,7 +126,7 @@ function syncTouches(e) {
      changedTouches rather than filtering the list above: the event that releases
      a pad still has to count as ours, or the release is not prevented. */
   let ours = false;
-  for (const t of e.changedTouches) if (padAt(t.clientX, t.clientY)) { ours = true; break; }
+  for (const t of e.changedTouches) if (padForTouch(t)) { ours = true; break; }
   // a non-cancelable touch is one the browser has already committed to a gesture;
   // calling preventDefault there only earns a console warning
   if (ours && e.cancelable) e.preventDefault();
