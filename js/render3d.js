@@ -750,7 +750,7 @@ void main() {
 const SH_GND_F = FS_HEAD + `flat in int vP;
 uniform vec3 uPal[8];uniform sampler2D mirrorMap;
 uniform highp vec2 screen;uniform highp vec4 rainData,vehicle,lamps[8];uniform highp vec2 roadFX;
-in highp vec3 world;uniform highp vec3 eye;uniform sampler2D grain;uniform float materials;
+in highp vec3 world;uniform highp vec3 eye;uniform float normals;uniform sampler2D grain;uniform float materials;
 float specular(vec3 n,vec3 v,vec3 l,float rough,float metal){
   vec3 h=normalize(v+l);
   float a=rough*rough,k=(rough+1.)*(rough+1.)*.125;
@@ -771,7 +771,12 @@ void main() {
     float stain=texture(grain,uv*.15).b;
     float crack=abs(fract(uv.x+sin(uv.y*9.)*.05+stain*.12)-.5);
     float occ=1.-.26*(1.-smoothstep(.001,.006+fwidth(crack),crack))*(1.-smoothstep(6.,45.,vD));
-    vec3 n=normalize(nn+vec3(m.r-.5,0.,m.g-.5));
+    // Keep coarse aggregate visible when the fine layer has mipmapped away.
+    vec2 chips=texture(grain,world.xz*.046).rg-.5;
+    vec2 slope=normals*((m.rg-.5)*.65+chips*.52);
+    vec3 n=normalize(nn+vec3(slope.x,0.,slope.y));
+    float relief=dot(n-nn,uLdir);
+    base*=1.+relief*(.32+.78*shade);
     vec3 v=normalize(eye-world);
     base*=occ*(.27+.84*m.b+.14*stain);
     if(vP==3||vP==4)base*=vec3(.69,.75,.82);
@@ -797,6 +802,9 @@ void main() {
       vec3 env=uFog;
       if(rainData.y>.5){
         vec3 refl=texture(mirrorMap,uv).rgb;
+        // Broken reflection on rough patches, tight highlights in deep puddles.
+        vec2 spread=vec2(0.,.009)*(1.-depth);
+        refl=mix(refl,.5*(texture(mirrorMap,uv+spread).rgb+texture(mirrorMap,uv-spread).rgb),.52);
         env=mix(env,refl,1.-smoothstep(.22,2.,abs(world.y-roadFX.x)));
       }
       float fres=pow(1.-max(0.,normalize(eye-world).y),3.);
@@ -1009,7 +1017,7 @@ void main() {
    rather than as a dark patch of paint. Lamps ignore the sun completely, because
    a tail light is a light. */
 const SH_CAR_F = FS_HEAD + `flat in int vP;
-uniform vec3 uCarPal[7];in vec3 localPos;uniform vec3 viewCar;uniform sampler2D wearMap;uniform float lacquer,lampPower;uniform vec3 autoLight;
+uniform vec3 uCarPal[7];in vec3 localPos;uniform vec3 viewCar;uniform sampler2D wearMap,skyProbe;uniform float ibl,coat;uniform float lacquer,lampPower;uniform vec3 autoLight;
 void main() {
   vec3 nn = normalize(vN);
   float sh = sunlit();
@@ -1023,14 +1031,20 @@ void main() {
     float f=.06+.65*pow(1.-abs(dot(nn,v)),4.);
     vec3 env=mix(uAmb*.16,uFog,smoothstep(-.18,.36,r.y));
     vec3 orm=texture(wearMap,vec2(localPos.x+localPos.z,localPos.y)*.63).rgb;
+    if(ibl>.5){
+      vec2 uv=vec2(dot(r,uLdir),r.y)*.5+.5;
+      env=textureLod(skyProbe,uv,vP==1?.2:orm.g*2.).rgb*2.;
+      lit*=.78+.34*textureLod(skyProbe,vec2(.5,nn.y*.5+.5),3.).rgb;
+    }
     f=mix(f,.69,orm.b*.5);
+    if(vP==0)f*=coat;
     float dirt=.5+.5*sin(312.*localPos.x+sin(localPos.z*70.));
-    lit=mix(lit,env,vP==1?.6:f)+uLcol*pow(max(dot(r,uLdir),0.),80.)*sh;
+    lit=mix(lit,env,vP==1?.6:f)+coat*uLcol*pow(max(dot(r,uLdir),0.),96.)*sh;
     lit*=mix(1.,orm.r,.34)*(1.-.19*dirt*(1.-smoothstep(.4,1.,localPos.y)));
     vec3 halfV=normalize(v+uLdir);
     float nh=max(dot(halfV,nn),0.),a=max(.08,orm.g*orm.g);
     float t=nh*nh*(a*a-1.)+1.;
-    lit+=uLcol*sh*.012*a*a/(t*t+.0003);
+    lit+=coat*uLcol*sh*.012*a*a/(t*t+.0003);
   }
   if(vP==1){
     float border=smoothstep(.62,.74,abs(localPos.z));
@@ -1194,7 +1208,7 @@ function initGL3() {
 /* A lost context takes every buffer, texture and program with it. Drop the lot
    and let the next frame notice G3.ready is false and build it again. */
 function glContextLost() {
-  CityFX.wear=null;
+  CityFX.mist=CityFX.probe=CityFX.wear=null;
   CityFX.prog=CityFX.mirror=CityFX.scene=CityFX.post=null;
   G3.ready = false;
   G3.cells.clear();
@@ -1621,13 +1635,16 @@ const TREE_TEX = { tex: {} };
    changes when the sun goes down. */
 function treeKind() { return themeName === 'day' ? 'day' : 'night'; }
 
-/* The lighting to apply on top — none, in both cases. Each atlas is generated
+/* Keep the baked lighting. Each atlas is generated
    under the light it belongs to: the night one is lit from below by the street
    lamp under it, the day one from above. Running the theme over either a second
    time leaves a black smudge on the pavement at night and a tree in permanent
    shade by day. `th` is kept because soft3d.js reads the middle component. */
 function treeLit(th) {
-  return treeKind() === 'night' ? [.70, .70, .70] : [1, 1, 1];
+  if(treeKind()==='night')return [.70,.70,.70];
+  // Transmitted daylight lifts the canopy against bright, hazy skies.
+  const lift=.18*clamp(th.lc[0],0,1);
+  return [1+lift,1+lift,1+lift*.65];
 }
 
 /* Named separately from the upload, because the renderer that most needs this is
@@ -3400,6 +3417,8 @@ function render3D() {
         G3.shadowTris += G3.carN / 3;
       }
     }
+    // Sample the same cutout as the visible canopy so gaps transmit light.
+    if(CityFX.treeShadows)drawTrees(G3.LVP,true);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.cullFace(gl.BACK);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3430,6 +3449,7 @@ function render3D() {
       -V[2], -V[6], -V[10]
     ]);
     gl.useProgram(G3.sky.p);
+    CityFX.rays=B;
     gl.uniformMatrix3fv(G3.sky.u.uCamB, false, B);
     gl.uniform2f(G3.sky.u.uCloud,CityFX.cloud,CityFX.clock);
     gl.uniform3fv(G3.sky.u.uZen, th.zen);
@@ -3484,12 +3504,15 @@ function render3D() {
     gl.uniform1i(prog.u.uGrime, 3);
     gl.uniform1f(prog.u.uGrimeK, gt && !G3.noGrime ? GRIME_K : 0);
   };
-  const mirror=cityMirror(gl,draw,th,useLit);
+  const mirror=cityMirror(gl,draw,th,useLit,vp=>{
+    drawTrees(vp);
+    drawNearCars(vp);
+  });
   gl.useProgram(G3.gnd.p);
   cityRoad(gl,G3.gnd.u,mirror);
   setCommon(G3.gnd);
   gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,CityFX.tex);
-  gl.uniform1i(G3.gnd.u.grain,4);gl.uniform1f(G3.gnd.u.materials,+CityFX.materials);
+  gl.uniform1f(G3.gnd.u.normals,+CityFX.normals);gl.uniform1i(G3.gnd.u.grain,4);gl.uniform1f(G3.gnd.u.materials,+CityFX.materials);
   gl.uniform3f(G3.gnd.u.eye,G3.cam.ex,G3.cam.ey,G3.cam.ez);
   gl.uniform1f(G3.gnd.u.uShadowK, th.shadowK);
   const P8 = new Float32Array(24);
@@ -3546,11 +3569,12 @@ function render3D() {
      is behind it and is occluded by what is in front, in any order. Drawn with
      culling off, because a cross of two quads is meant to be seen from both
      sides of each. */
-  {
+  drawTrees(G3.VP);
+  function drawTrees(vp,depthOnly=false) {
     const tex = G3.noTrees ? null : treeTexture();
     if (tex) {
       gl.useProgram(G3.tree.p);
-      gl.uniformMatrix4fv(G3.tree.u.uVP, false, G3.VP);
+      gl.uniformMatrix4fv(G3.tree.u.uVP, false, vp);
       gl.uniform3fv(G3.tree.u.uFog, th.sky);
       gl.uniform2f(G3.tree.u.uFogR, FOG0, VIEW3);
       /* One light term for the whole tree, since a billboard has no normal worth
@@ -3570,12 +3594,14 @@ function render3D() {
       /* BLENDED, BUT STILL WRITING DEPTH — see the note above SH_TREE_V. The
          depth mask is deliberately left alone: the signs and the cars are drawn
          after this and have to be able to go behind a tree. */
-      gl.enable(gl.BLEND);
+      if(!depthOnly)gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       for (const cell of draw) if (cell.tre) {
+        if(vp!==G3.VP&&(c.x<cell.x0-110||c.x>cell.x1+110||c.y<cell.z0-110||c.y>cell.z1+110))continue;
         gl.bindVertexArray(cell.tre.vao);
         gl.drawArrays(gl.TRIANGLES, 0, cell.tre.n);
-        G3.tris += cell.tre.n / 3;
+        if(depthOnly)G3.shadowTris+=cell.tre.n/3;
+        else G3.tris += cell.tre.n / 3;
       }
       gl.disable(gl.BLEND);
       gl.enable(gl.CULL_FACE);
@@ -3651,11 +3677,15 @@ function render3D() {
   }
 
   /* ---- and the near cars, one draw each ---- */
-  if (meshCars.length && G3.carVao) {
+  drawNearCars(G3.VP);
+  function drawNearCars(vp) {
+    if(!meshCars.length||!G3.carVao)return;
     gl.useProgram(G3.car.p);
     setCommon(G3.car);
     gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,CityFX.wear);
     gl.uniform1i(G3.car.u.wearMap,7);
+    gl.uniform1f(G3.car.u.coat,+CityFX.coat);
+    cityProbe(gl,th,G3.car.u);
     // everything but the paint is the same on every car in the city, so the tail
     // of the palette is uploaded once and only slot zero moves
     for (let i = 1; i < CAR_PAL.length; i++) {
@@ -3664,8 +3694,9 @@ function render3D() {
     }
     gl.bindVertexArray(G3.carVao);
     for (const q of meshCars) {
+      if(vp!==G3.VP&&dist2(q.car.x,q.car.y,c.x,c.y)>55**2)continue;
       carModel(q.src, CARM.m, CARM.nm);
-      M4.mul(CARM.mvp, G3.VP, CARM.m);
+      M4.mul(CARM.mvp, vp, CARM.m);
       M4.mul(CARM.mlvp, G3.LVP, CARM.m);
       gl.uniformMatrix4fv(G3.car.u.uMVP, false, CARM.mvp);
       gl.uniformMatrix4fv(G3.car.u.uMLVP, false, CARM.mlvp);
@@ -3909,7 +3940,8 @@ function render3D() {
   gl.disable(gl.BLEND);
   gl.bindVertexArray(null);
 
-  cityFinish(gl);
+  citySpray(gl,th);
+  cityFinish(gl,LD);
   trimCells();
 
   /* ---- the 2D canvas on top, for everything that is not the world ---- */

@@ -1,7 +1,7 @@
 "use strict";
 // The cell owns the sites. Only visible instances occupy the shared GPU stream.
 const CityFX = {
-  quality:'High',weather:'sunny',camera:'chase',props:true,materials:true,lights:true,
+  quality:'High',weather:'sunny',ibl:true,coat:true,normals:true,camera:'chase',props:true,materials:true,lights:true,
   reflections:true,ripples:true,shadows:true,bloom:true,haze:true,beams:true,
   rain:true,spray:true,grade:true,ao:true,blur:true,aa:true,cycle:false,
   suspension:true,wetGrip:true,signals:true,crossings:false,ambience:true,adaptive:false,scale:1,wet:0,night:0,
@@ -143,21 +143,22 @@ function cityDraw(gl,vp,th){
 function cityTarget(gl,key,w,h,hdr){
   const F=CityFX,old=F[key];
   if(old&&old.w===w&&old.h===h)return old;
-  if(old){gl.deleteFramebuffer(old.fb);gl.deleteTexture(old.tex);gl.deleteRenderbuffer(old.depth)}
-  const t={w,h,fb:gl.createFramebuffer(),tex:gl.createTexture(),depth:gl.createRenderbuffer()};
+  if(old){gl.deleteFramebuffer(old.fb);gl.deleteTexture(old.tex);gl.deleteTexture(old.depth)}
+  const t={w,h,fb:gl.createFramebuffer(),tex:gl.createTexture(),depth:gl.createTexture()};
   gl.bindFramebuffer(gl.FRAMEBUFFER,t.fb);gl.activeTexture(gl.TEXTURE6);
   gl.bindTexture(gl.TEXTURE_2D,t.tex);
   for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
   gl.texStorage2D(gl.TEXTURE_2D,1,hdr?gl.RGBA16F:gl.RGBA8,w,h);
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t.tex,0);
-  gl.bindRenderbuffer(gl.RENDERBUFFER,t.depth);
-  gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,w,h);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,t.depth);
+  gl.bindTexture(gl.TEXTURE_2D,t.depth);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,w,h);
+  for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,t.depth,0);
   t.ok=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);F[key]=t;return t;
 }
-function cityMirror(gl,draw,th,useLit){
+function cityMirror(gl,draw,th,useLit,drawDetail){
   const F=CityFX;
   if(!F.reflections||F.wet<.02||F.quality==='Low')return null;
   const ratio=F.quality==='Ultra'?.65:F.quality==='High'?.45:.27;
@@ -171,6 +172,7 @@ function cityMirror(gl,draw,th,useLit){
   for(const cell of draw)if(cell.lit&&P.car.x>cell.x0-110&&P.car.x<cell.x1+110&&P.car.y>cell.z0-110&&P.car.y<cell.z1+110){
     gl.bindVertexArray(cell.lit.vao);gl.drawArrays(gl.TRIANGLES,0,cell.lit.n);
   }
+  if(F.quality!=='Medium')drawDetail(vp);
   cityDraw(gl,vp,th);gl.cullFace(gl.BACK);gl.bindFramebuffer(gl.FRAMEBUFFER,F.active?F.scene.fb:null);
   gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);return m.tex;
 }
@@ -178,7 +180,7 @@ function cityRoad(gl,u,mirror){
   const F=CityFX,c=P.car;
   gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,mirror||F.tex);
   gl.uniform1i(u.mirrorMap,5);gl.uniform2f(u.screen,gl.drawingBufferWidth,gl.drawingBufferHeight);
-  gl.uniform4f(u.rainData,F.wet,mirror?1:0,F.ripples?F.clock:0,F.lights?F.night:0);
+  gl.uniform4f(u.rainData,F.wet,mirror?1:0,F.ripples&&F.downpour?F.clock:0,F.lights?F.night:0);
   gl.uniform4f(u.vehicle,c.x,c.y,Math.cos(c.h),Math.sin(c.h));
   gl.uniform2f(u.roadFX,terrainH(c.x,c.y)+.18,+F.ao);
   gl.uniform4fv(u.lamps,F.lamps);
@@ -190,9 +192,13 @@ function citySky(dt){
   const phase=F.cycle?.5-.5*Math.cos(time*.006):0;
   F.night=themeName==='day'?phase:1-phase;
   const mode=F.weather==='auto'?['sunny','cloudy','rain','fog'][Math.floor(time/75)%4]:F.weather;
+  // The road stays wet when the clouds break. Keep the cycle available.
+  const clearing=mode==='after rain';
+  if(clearing&&!F.cycle)F.night=.27;
+  F.downpour=mode==='rain';
   const k=state==='pause'?1:decay(.38,dt);
-  F.wet+=((mode==='rain'?1:0)-F.wet)*k;
-  F.cloud=(F.cloud||0)+((mode==='sunny'?0:mode==='cloudy'?.65:1)-(F.cloud||0))*k;
+  F.wet+=((F.downpour||clearing?1:0)-F.wet)*k;
+  F.cloud=(F.cloud||0)+((clearing?.24:mode==='sunny'?0:mode==='cloudy'?.65:1)-(F.cloud||0))*k;
   F.fog=(F.fog||0)+((mode==='fog'?1:.35*F.wet)-(F.fog||0))*k;
   F.exposure+=(1+.28*F.night-F.exposure)*decay(1.7,dt);
   const th={...SKY[themeName]};
@@ -208,12 +214,21 @@ function citySky(dt){
       return lerp(v,nd*(key==='zen'?.38:1),F.night*.84)*(1-.22*F.cloud);
     });
   }
+  const gold=clearing&&!F.cycle?1:Math.max(0,1-Math.abs(F.night-.44)*3.5);
+  if(gold>0){
+    const sunset={sky:[.98,.68,.49],zen:[.32,.42,.62],amb:[.35,.31,.33],
+      glow:[.88,.49,.18],ld:[-.66,.155,.64],lc:[1.04,.69,.38],win:[1.6,.99,.48]};
+    for(const key in sunset)th[key]=th[key].map((v,i)=>lerp(v,sunset[key][i],gold));
+    th.winK=lerp(th.winK,.27,gold);
+    th.shadowK=lerp(th.shadowK,.52,gold);
+    th.orb={col:[2.5,1.85,1.1],r:9,halo:7,ha:.26};
+  }
   return th;
 }
 function cityBegin(gl){
   const F=CityFX;
   F.active=false;
-  if(!(F.aa||F.bloom||F.grade||F.blur||F.rain&&F.wet>.01))return;
+  if(!(F.beams&&F.shadows||F.aa||F.bloom||F.grade||F.blur||F.rain&&F.wet>.01))return;
   if(!F.post){
     F.hdr=!!gl.getExtension('EXT_color_buffer_float')&&!!gl.getExtension('EXT_float_blend');
     F.post=GL.program(`#version 300 es
@@ -221,7 +236,12 @@ function cityBegin(gl){
     void main(){uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(uv*2.-1.,0.,1.);}`,
     `#version 300 es
     precision highp float;
-    in vec2 uv;uniform sampler2D scene;uniform vec4 optics,climate;uniform vec2 px;uniform float exposure;
+    in vec2 uv;uniform sampler2D scene;uniform vec4 optics,climate;uniform vec2 px;uniform float exposure,depthScale;
+    uniform highp sampler2D depthMap;
+    uniform highp sampler2DShadow shadowMap;
+    uniform mat3 rays;
+    uniform mat4 lightVP;
+    uniform vec3 eye,sun,scatter;
     out vec4 outC;
     float hash(vec2 p){return fract(sin(dot(p,vec2(71.17,13.51)))*4187.31);}
     vec3 bright(vec2 q){vec3 s=texture(scene,q).rgb;return s*smoothstep(.83,1.32,max(s.r,max(s.g,s.b)));}
@@ -232,17 +252,38 @@ function cityBegin(gl){
         vec3 d=texture(scene,uv+vec2(0.,px.y)).rgb,e=texture(scene,uv-vec2(0.,px.y)).rgb;
         c=mix(c,(a+b+d+e)*.25,.32*smoothstep(.16,.7,length(a-b)+length(d-e)));
       }
+      // Integrate sunlight along the view ray, stopping at the first surface.
+      float depth=texture(depthMap,uv).r;
+      float dist=1./max(.001,1.-depth*depthScale);
+      if(climate.w>.001){
+        vec3 ray=rays*vec3(uv*2.-1.,1.);
+        float toward=max(dot(normalize(ray),sun),0.);
+        float span=min(dist,62.);
+        vec3 start=(lightVP*vec4(eye,1.)).xyz*.5+.5;
+        vec3 stepL=(lightVP*vec4(ray,0.)).xyz*(.5*span/10.);
+        vec3 q=start+stepL*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+        float visible=0.;
+        for(int i=0;i<10;i++){
+          visible+=texture(shadowMap,q);
+          q+=stepL;
+        }
+        c+=scatter*climate.w*visible*(span/620.)*(.036+.32*pow(toward,6.));
+      }
       if(optics.y>.5){
         vec3 glow=vec3(0.);
         for(int i=0;i<12;i++){
           float a=float(i)*2.4;
-          glow+=bright(uv+vec2(cos(a),sin(a))*px*(2.+float(i)));
+          glow+=bright(uv+vec2(cos(a),sin(a))*px*(1.5+.14*float(i*i)));
         }
-        c+=glow*.023;
+        c+=glow*.019;
       }
       if(optics.z>.01){
-        vec2 dv=(uv-.5)*optics.z*.014;
-        c=mix(c,(texture(scene,uv+dv).rgb+texture(scene,uv-dv).rgb)*.5,.36*smoothstep(.15,.5,length(uv-.5)));
+        // Short shutter, strong at the edges and weak near the chase car.
+        vec2 radial=uv-vec2(.5,.54);
+        vec2 dv=radial*optics.z*min(.038,.48/dist);
+        vec3 trail=vec3(0.);
+        for(int i=0;i<4;i++)trail+=texture(scene,uv+dv*(float(i)/3.-.5)).rgb;
+        c=mix(c,trail*.25,.82*smoothstep(.16,.47,length(radial)));
       }
       if(climate.x>.01){
         vec2 p=uv*vec2(130.,15.);p.x+=uv.y*4.;
@@ -265,14 +306,25 @@ function cityBegin(gl){
   const t=cityTarget(gl,'scene',gl.drawingBufferWidth,gl.drawingBufferHeight,F.hdr);
   F.active=t.ok;if(t.ok)gl.bindFramebuffer(gl.FRAMEBUFFER,t.fb);
 }
-function cityFinish(gl){
+function cityFinish(gl,LD){
   const F=CityFX;if(!F.active)return;
   const p=F.post,u=p.u;
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.DEPTH_TEST);gl.useProgram(p.p);
   gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,F.scene.tex);gl.uniform1i(u.scene,6);
+  gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,F.scene.depth);
+  gl.uniform1i(u.depthMap,9);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,G3.sm?.tex||null);
+  gl.uniform1i(u.shadowMap,0);
+  gl.uniform1f(u.depthScale,1-1/(VIEW3+CELL3));
+  const shafts=F.beams&&F.shadows&&G3.sm&&!G3.noShadow&&['High','Ultra'].includes(F.quality);
+  if(shafts){
+    gl.uniformMatrix3fv(u.rays,false,F.rays);gl.uniformMatrix4fv(u.lightVP,false,G3.LVP);
+    gl.uniform3f(u.eye,G3.cam.ex,G3.cam.ey,G3.cam.ez);
+    gl.uniform3fv(u.sun,LD);gl.uniform3fv(u.scatter,F.sky.lc);
+  }
   gl.uniform2f(u.px,1/F.scene.w,1/F.scene.h);
-  gl.uniform4f(u.optics,+F.aa,+F.bloom,F.blur?Math.min(1,Math.hypot(P.car.vx,P.car.vy)/80):0,+F.grade);
-  gl.uniform4f(u.climate,F.rain?F.wet:0,F.clock,F.night,0);gl.uniform1f(u.exposure,F.exposure);
+  gl.uniform4f(u.optics,+F.aa,+F.bloom,F.blur?Math.min(1,Math.hypot(P.car.vx,P.car.vy)/35):0,+F.grade);
+  gl.uniform4f(u.climate,F.rain&&F.downpour?F.wet:0,F.clock,F.night,shafts?1-.78*F.cloud:0);gl.uniform1f(u.exposure,F.exposure);
   gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3);gl.enable(gl.DEPTH_TEST);
 }
 function cityAtmosphere(bill,c){
@@ -287,7 +339,7 @@ function cityAtmosphere(bill,c){
     for(let j=3;j<17;j++)for(const side of [-1,1])
       bill(c.x+a*j-b*side*.8,c.z+.68,c.y+b*j+a*side*.8,.45+j*.085,.9,.88,.72,.026*power);
   }
-  if(F.spray&&F.wet>.02&&v>4){
+  if(F.spray&&F.wet>.02&&v>4&&['Low','Medium'].includes(F.quality)){
     for(let i=0;i<28;i++){
       const t=(F.clock*2.8+i*.147)%1,u=2+t*Math.min(v*.19,6),w=(i%2?1:-1)*(.85+t*.82);
       bill(c.x-a*u-b*w,c.z+.16+1.7*t*(1-t),c.y-b*u+a*w,.09+t*.52,.68,.76,.86,F.wet*(1-t)*.23);
@@ -453,15 +505,15 @@ function citySignals(){
   }
 }
 
-const cityLabels={props:'Street furniture',materials:'Surface detail',lights:'Emissive lights',shadows:'Sun shadows',
+const cityLabels={props:'Street furniture',materials:'Surface detail',normals:'Normal maps',coat:'Clearcoat',ibl:'Sky reflections',lights:'Emissive lights',shadows:'Sun shadows',treeShadows:'Foliage shadows',
   reflections:'Wet reflections',ripples:'Ripples',rain:'Rain streaks',spray:'Tire spray',haze:'Weather haze',beams:'Light shafts',
   bloom:'Bloom',aa:'Edge smoothing',grade:'Filmic color',blur:'Motion blur',ao:'Contact shadow',cycle:'Day / night cycle',
   adaptive:'Adaptive resolution',speedFov:'Speed zoom',simDrive:'Simulation handling',suspension:'Suspension',wetGrip:'Wet grip',
   signals:'Traffic lights',crossings:'Pedestrian crossings',ambience:'Road sound'};
-const cityOptions={quality:['Low','Medium','High','Ultra'],weather:['sunny','cloudy','fog','rain','auto'],camera:['chase','hood','cockpit']};
+const cityOptions={quality:['Low','Medium','High','Ultra'],weather:['sunny','cloudy','fog','rain','after rain','auto'],camera:['chase','hood','cockpit']};
 function cityPreset(level){
   const F=CityFX,i=cityOptions.quality.indexOf(level);
-  Object.assign(F,{quality:level,props:true,shadows:i>0,materials:i>0,reflections:i>0,bloom:i>1,aa:i>0,grade:i>0,
+  Object.assign(F,{quality:level,props:true,treeShadows:i>1,shadows:i>0,materials:i>0,normals:i>0,coat:i>0,ibl:i>0,reflections:i>0,bloom:i>1,aa:i>0,grade:i>0,
     blur:i>1,beams:i>0,ripples:i>1,spray:i>0,adaptive:i<2,scale:[.7,.86,1,1][i]});
 }
 function citySettings(){
@@ -534,4 +586,99 @@ function cityWear(gl){
     F.compressed=!!ext;
   };
   if(window.requestIdleCallback)requestIdleCallback(create,{timeout:800});else setTimeout(create,0);
+}
+
+// Prefiltered sky image indexed by solar alignment and elevation.
+// Rebuild only when lighting changes, sharing one texture across all cars.
+function cityProbe(gl,th,u){
+  const F=CityFX;
+  gl.activeTexture(gl.TEXTURE8);
+  gl.uniform1i(u.skyProbe,8);
+  gl.uniform1f(u.ibl,+F.ibl);
+  if(!F.ibl){gl.bindTexture(gl.TEXTURE_2D,F.tex);return}
+  if(!F.probe){
+    F.probe=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,F.probe);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    F.probeKey=null;
+  }else gl.bindTexture(gl.TEXTURE_2D,F.probe);
+  const key=[...th.sky,...th.zen,...th.glow,F.cloud].map(v=>Math.round(v*64)).join();
+  if(key===F.probeKey)return;
+  F.probeKey=key;
+  const data=new Uint8Array(64*32*4);
+  for(let j=0;j<32;j++)for(let i=0;i<64;i++){
+    const y=j/31*2-1,glare=Math.pow(i/63,26)*(1-F.cloud*.85),k=4*(64*j+i);
+    for(let c=0;c<3;c++){
+      const sky=lerp(th.sky[c],th.zen[c],Math.sqrt(Math.max(0,y)))+th.glow[c]*glare;
+      data[k+c]=Math.min(255,127*lerp(th.amb[c]*.38,sky,clamp(5*y+.66,0,1)));
+    }
+    data[k+3]=255;
+  }
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,64,32,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+}
+
+// One draw for both tyres of up to eight cars. The GPU advances droplets
+// analytically from their age, so there is no per-particle allocation.
+function citySpray(gl,th){
+  const F=CityFX;
+  F.emitters=0;
+  if(!F.spray||F.wet<.02||!['High','Ultra'].includes(F.quality))return;
+  const stream=F.wakes||(F.wakes=new Float32Array(64));
+  function emit(c){
+    const a=Math.cos(c.h),b=Math.sin(c.h),v=c.vx*a+c.vy*b;
+    if(c.dead||Math.abs(v)<3)return;
+    const i=8*F.emitters++;
+    stream.set([c.x,(c.z??terrainH(c.x,c.y))+.18,c.y,v,a,b,c.l*.36,c.w*.39],i);
+  }
+  emit(P.car);
+  for(const car of traffic){
+    if(F.emitters>=8)break;
+    if(dist2(car.x,car.y,P.car.x,P.car.y)<38**2)emit(car);
+  }
+  if(!F.emitters)return;
+  if(!F.mist)F.mist=GL.program(`#version 300 es
+  uniform mat4 vp;
+  uniform vec4 wakes[16],lamps[8];
+  uniform vec3 tint,params;
+  out vec4 rgba;
+  float rand(float k){return fract(sin(k*72.13)*859.3);}
+  void main(){
+    int i=gl_InstanceID*2;
+    vec4 c=wakes[i],wheel=wakes[i+1];
+    float seed=float(gl_VertexID+gl_InstanceID*177);
+    float t=fract(params.x*2.35+rand(seed+1.));
+    float speed=clamp(abs(c.w)*.045,0.,1.);
+    float side=gl_VertexID%2==0?1.:-1.;
+    vec2 p=c.xz-wheel.xy*sign(c.w)*(wheel.z+t*min(abs(c.w)*.24,6.));
+    p+=vec2(-wheel.y,wheel.x)*side*(wheel.w+t*(rand(seed+3.)-.2)*1.45);
+    float h=c.y+t*(1.-t)*speed*(.5+3.2*rand(seed+4.));
+    gl_Position=vp*vec4(p.x,h,p.y,1.);
+    float radius=gl_VertexID%4<2?.035:.14+t*.52;
+    gl_PointSize=clamp(radius*params.z/max(1.,gl_Position.w),1.,86.);
+    vec3 color=tint;
+    for(int j=0;j<8;j++){
+      vec2 d=p-lamps[j].xy;
+      color+=vec3(.52,.32,.14)*lamps[j].z*max(0.,1.-dot(d,d)*.016);
+    }
+    rgba=vec4(color,params.y*speed*(1.-t)*(radius<.1?.57:.16));
+  }`,`#version 300 es
+  precision highp float;
+  in vec4 rgba;out vec4 frag;
+  void main(){
+    vec2 p=gl_PointCoord*2.-1.;
+    float f=max(0.,1.-dot(p,p));
+    frag=vec4(rgba.rgb,rgba.a*f*f);
+  }`);
+  const {p,u}=F.mist;
+  gl.useProgram(p);gl.bindVertexArray(null);
+  gl.uniformMatrix4fv(u.vp,false,G3.VP);
+  gl.uniform4fv(u.wakes,stream);gl.uniform4fv(u.lamps,F.lamps);
+  gl.uniform3fv(u.tint,th.amb.map((v,i)=>v*1.22+th.lc[i]*.46));
+  gl.uniform3f(u.params,F.clock%160,F.wet,gl.drawingBufferHeight);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  gl.drawArraysInstanced(gl.POINTS,0,F.quality==='Ultra'?144:88,F.emitters);
+  gl.depthMask(true);gl.disable(gl.BLEND);
 }
