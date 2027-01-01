@@ -1,6 +1,6 @@
 /* THE ON-SCREEN STICK.
  *
- * Asked for: a joystick as the default touch control, the old pads still
+ * Asked for: an optional joystick, the old pads still
  * available in the settings, usable with either hand, and a fast downward flick
  * for the handbrake.
  *
@@ -92,8 +92,9 @@ const out = {};
 const vp = p.viewportSize();
 out.viewport = vp;
 
-/* ---- 1. it is the default, and the pads are not on screen ---- */
+/* ---- 1. new players start on arrows, then opt in to joystick controls ---- */
 out.byDefault = await p.evaluate(() => window.__stick());
+await p.evaluate(() => window.__ctrl('stick'));
 
 /* ---- 2. it anchors where the thumb lands, on EITHER side ---- */
 /* The request was "on any side of the screen so it's easy to rule by right and
@@ -283,7 +284,7 @@ out.tapAwayCloses =
   out.dismiss.stickRaised === 0 && out.dismiss.stillPlaying === 'play';
 
 out.errs = errs.slice(0, 4);
-out.pass = out.byDefault.ctrl === 'stick' && out.byDefault.padsShown === false &&
+out.pass = out.byDefault.ctrl === 'pads' && out.byDefault.padsShown === true &&
            out.eitherHand && out.analogue && out.upIsGo && out.flickDrifts &&
            out.itDrives && out.padsBack && out.noStickInPads && out.settingSticks &&
            out.switchReachable && out.tapAwayCloses &&

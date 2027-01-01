@@ -13,7 +13,8 @@ try {
   await p.goto(GAME);
   await p.tap('#go');
   await p.waitForFunction(() => window.__s?.() === 'play');
-  await p.evaluate(() => window.__ctrl('pads'));
+  assert.equal(await p.evaluate(() => window.__ctrl()), 'pads');
+  for (const id of ['tL','tR','tA','tB']) assert.ok(await p.locator('#'+id).isVisible());
   await p.tap('#mixBtn');
   await p.tap('#citySettings summary');
   const box = p.locator('#city-crossings');

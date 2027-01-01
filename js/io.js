@@ -139,7 +139,7 @@ function syncTouches(e) {
 }
 /* ------------------------------ 6b. the sticks ------------------------------
  *
- * Asked for, in two rounds: an on-screen joystick as the default touch control,
+ * Asked for, in two rounds: an optional on-screen joystick,
  * usable with either hand, with a fast downward flick for the handbrake — and
  * then TWO of them at once, one per hand, with the car taking the average.
  *
@@ -190,7 +190,7 @@ const mkStick = (side, el, knob) => ({
   steer: 0, ny: 0, gas: 0, brake: 0, hand: 0, lastY: 0, lastT: 0, flickT: 0
 });
 const STICKS = [mkStick('L', 'stickL', 'stickLN'), mkStick('R', 'stickR', 'stickRN')];
-let CTRL = 'stick';                       // 'stick' | 'pads'; set from storage below
+let CTRL = 'pads';                       // 'stick' | 'pads'; set from storage below
 const stickR = s => {
   const el = $(s.el);
   const w = el ? el.offsetWidth : 0;
@@ -333,7 +333,7 @@ function syncStick(e, type) {
    player who wants the pads back wants them back tomorrow as well. */
 
 function setCtrl(mode, save) {
-  CTRL = mode === 'pads' ? 'pads' : 'stick';
+  CTRL = mode === 'stick' ? 'stick' : 'pads';
   if (save !== false) store.set('vm_ctrl', CTRL);
   document.body.classList.toggle('ctrl-stick', CTRL === 'stick');
   document.body.classList.toggle('ctrl-pads', CTRL === 'pads');

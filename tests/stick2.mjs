@@ -55,6 +55,8 @@ await p.route('**/api/interpreter', r => {
 await stubRadio(p);
 await p.goto(GAME);
 await p.waitForTimeout(250);
+await p.evaluate(() => window.__ctrl('stick'));
+await p.reload();
 await p.tap('#go');
 await p.waitForFunction(() => window.__s && window.__s() === 'play', null, { timeout: 60000 });
 await p.waitForTimeout(700);

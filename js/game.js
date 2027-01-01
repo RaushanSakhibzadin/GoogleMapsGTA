@@ -17,6 +17,9 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 };
 
+// Show the saved control scheme in the menu before the first drive.
+setCtrl(store.get('vm_ctrl', 'pads'), false);
+
 /* GHOST — the supporter perk. Off the road you keep your speed, and buildings
    stop being solid. Normally the car is a road car: leave the tarmac and it
    drops to walking pace and leans back towards it.
@@ -632,10 +635,7 @@ async function startGame(query, lat, lon, label) {
      (--gas, --driftUp) still compute on a desktop; nothing was undefined, it
      was just symmetrical with a ghost. */
   document.body.classList.toggle('touch-ui', touchUI);
-  /* WHICH TOUCH SCHEME, applied once the HUD is up so the classes land on a
-     body that is about to be visible. Defaults to the stick and remembers what
-     was chosen; the pads are still there, one switch away. */
-  setCtrl(store.get('vm_ctrl', 'stick'), false);
+  setCtrl(CTRL, false);
   setRevReal(store.get('vm_revreal', '0') === '1', false);
   /* AND IT HAS TO ANNOUNCE ITSELF ONCE. The stick is drawn under the thumb and
      nowhere else, which is what makes it work for either hand — and it means a
