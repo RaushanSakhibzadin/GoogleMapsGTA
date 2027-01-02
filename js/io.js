@@ -33,6 +33,11 @@ addEventListener('keydown', e => {
     state === 'map' ? closeMap() : openMap();
   if (e.key.toLowerCase() === 'h') SFX.horn();
   if (e.key.toLowerCase() === 'n' && state === 'play') toggleTheme();
+  if(state==='play'&&e.code==='KeyC'&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+    const el=$('city-camera');
+    el.value=MODE3D&&el.value==='cockpit'?'chase':'cockpit';
+    el.dispatchEvent(new Event('change'));
+  }
   if (e.key.toLowerCase() === 'v' && state === 'play') setMode3D(!MODE3D);
   if (state === 'play') audioStart();
 });

@@ -261,10 +261,10 @@ in vec4 aWall;
    other. Declared highp for the same reason vW is: at mediump a value of 30.9
    resolves to about 0.03, and the fraction is the whole point of it. */
 in float aTag;
-out vec3 vC; out highp vec3 vW; out highp vec2 vGate; out highp float vTag;
+out highp vec2 facadeXZ;out vec3 vC; out highp vec3 vW; out highp vec2 vGate; out highp float vTag;
 void main() {
   vec4 p = uVP * vec4(aPos, 1.0);
-  gl_Position = p; vN = aNrm; vC = aCol; vD = p.w; vL = uLVP * vec4(aPos, 1.0);
+  gl_Position = p; facadeXZ=aPos.xz;vN = aNrm; vC = aCol; vD = p.w; vL = uLVP * vec4(aPos, 1.0);
   /* HOW FAR ALONG THE FACADE THIS VERTEX SITS — worked out here rather than
      stored, because it is already in the buffer twice over.
 
@@ -360,7 +360,7 @@ void main() {
    with no discard anywhere in it, which is what shipped before archways existed.
    The two are linked from one source and share fixed attribute slots, so the
    same vertex arrays feed either. */
-const SH_LIT_F = gate => FS_HEAD + `in vec3 vC; in highp vec3 vW; in highp vec2 vGate;
+const SH_LIT_F = gate => FS_HEAD + `in highp vec2 facadeXZ;uniform highp vec4 street[8];uniform sampler2D shopAtlas;uniform float evening;in vec3 vC; in highp vec3 vW; in highp vec2 vGate;
 in highp float vTag;
 uniform float uPaint;
 uniform vec3 uGlass, uWinCol;
@@ -682,8 +682,11 @@ ${gate ? `
     float poster=fract(vW.x/3.6);
     float edge=smoothstep(.11,.13,poster)*(1.-smoothstep(.87,.89,poster));
     float rim=1.-smoothstep(.014,.037,abs(abs(vW.y-3.2)-.18));
-    float graphic=step(.56,fract(poster*18.+k))*step(abs(vW.y-3.2),.065);
-    ink+=edge*uWinK*(.26+rim+graphic)*mix(vec3(.32,1.25,1.8),vec3(1.8,.53,.25),step(.5,k))*2.;
+    float row=floor(k*8.);
+    vec2 signUV=vec2(1.-poster,(row+clamp((3.45-vW.y)*2.,.01,.99))/8.);
+    float letters=texture(shopAtlas,signUV).r;
+    vec3 neon=mix(vec3(.63,.84,1.),vec3(1.,.83,.54),step(.3,k));
+    ink=ink*.72+edge*neon*(rim*.36*uWinK+letters*(.68+uWinK*3.6));
     c=mix(c,ink,fascia);
   }
   /* A roller shutter is painted metal: it takes the light the wall takes and
@@ -699,7 +702,10 @@ ${gate ? `
     float frame=smoothstep(.008,.022,abs(pane.x-.5))*smoothstep(.02,.065,abs(pane.y-2.3));
     float blinds=.78+.22*smoothstep(.06,.21,fract(pane.x*7.));
     float shelf=mix(.34,1.,smoothstep(.64,1.4,pane.y));
-    c=mix(c,frame*mix(gg,uWinCol*shelf*blinds,on*clamp(uWinK*2.6,0.,1.)),shopGlass);
+    float rail=1.-smoothstep(.015,.055,abs(fract(pane.y*1.65)-.2));
+    float goods=step(.53,h21(floor(pane*vec2(17.,1.65))))*step(fract(pane.y*1.65),.6);
+    vec3 interior=uWinCol*blinds*(.19+.41*shelf+.48*rail-.18*goods);
+    c=mix(c,frame*mix(gg,interior,on*clamp(uWinK*3.6,0.,1.)),shopGlass);
   }
 
   if (win > 0.004) {
@@ -721,6 +727,18 @@ ${gate ? `
     float frame=.43+.57*smoothstep(.006,.02+fwidth(pane.y),abs(pane.y-.54));
     vec3 curtain=mix(vec3(.68,.81,1.),uWinCol,step(.23,h21(floor(vec2(vW.x/2.85,sill/3.15))+57.)));
     c=mix(c,mix(g,curtain*1.31*shade,onLit)*frame,win);
+  }
+  if(evening>.01&&vW.z>0.&&vD<90.&&abs(nn.y)<.6){
+    float spill=0.;
+    for(int i=0;i<8;i++){
+      highp vec2 q=street[i].xy-facadeXZ;
+      float d2=dot(q,q)+pow(abs(vW.y-5.5),2.);
+      float fall=max(0.,1.-d2*.006);
+      spill+=street[i].z*fall*fall*max(0.,dot(q,nn.xz))*inversesqrt(1.+d2);
+    }
+    float cornice=1.-smoothstep(.04,.12,abs(vW.y-3.53));
+    c+=evening*(1.-smoothstep(55.,90.,vD))*(1.-win*.82)*
+       (vec3(1.,.74,.46)*spill*(.12+vC*.64)+vec3(.085,.065,.045)*cornice);
   }
   outC = fogged(c);
 }`;
@@ -782,12 +800,22 @@ void main() {
     if(vP==3||vP==4)base*=vec3(.69,.75,.82);
     base+=uLcol*shade*specular(n,v,uLdir,m.a,0.);
   }
+  if(materials>.5&&vP==2){
+    highp vec2 tile=world.xz*1.62;
+    tile.x+=.5*mod(floor(tile.y),2.);
+    vec2 edges=abs(fract(tile)-.5);
+    float joint=smoothstep(.464,.5,max(edges.x,edges.y))*(1.-smoothstep(10.,38.,vD));
+    float tone=texture(grain,(floor(tile)+.5)/256.).b;
+    base=mix(vec3(.44,.425,.39),vec3(.185,.185,.206),rainData.w)*(.69+tone*.46-.21*joint)*mix(.65,1.,shade);
+  }
+  if(vP==3||vP==4)base=mix(base,vec3(.86,.9,1.)*dot(base,vec3(.3,.6,.1))*.87,rainData.w*.94);
+  if(vP==6)base*=mix(1.,.52,rainData.w);
   if(vP>=2&&vD<160.){
     highp vec2 delta=world.xz-vehicle.xy;
     vec2 car=vec2(dot(delta,vehicle.zw),dot(delta,vec2(-vehicle.w,vehicle.z)));
     float contact=1.-smoothstep(.73,1.35,length(car/vec2(2.86,1.34)));
     float night=rainData.w, wet=rainData.x;
-    if(wet>.01&&vP>=3){
+    if(wet>.01&&vP>=3&&vP<=5){
       vec4 g=texture(grain,world.xz*.064);
       float depth=smoothstep(.68,.88,texture(grain,world.xz*.0125).b+.12*(g.a-.7));
       float puddle=wet*(.32+.68*depth);
@@ -811,12 +839,13 @@ void main() {
       base=mix(base*(1.-.24*wet),env,puddle*(.28+.56*fres));
     }
     if(night>.01){
-      float beam=(1.-smoothstep(1.,3.,abs(car.y)-.11*car.x))*smoothstep(1.5,4.,car.x)*(1.-smoothstep(5.,28.,car.x));
-      base+=night*vec3(.56,.52,.43)*beam;
+      float lateral=(abs(car.y)-.79)/(.64+.125*max(0.,car.x));
+      float beam=exp(-lateral*lateral)*smoothstep(1.7,5.,car.x)*(1.-smoothstep(6.,34.,car.x));
+      base+=night*vec3(.40,.39,.34)*beam;
       for(int i=0;i<8;i++){
         vec2 d=world.xz-lamps[i].xy;
-        float fall=max(0.,1.-dot(d,d)*.012);
-        base+=night*lamps[i].z*fall*fall*vec3(.49,.32,.16);
+        float fall=max(0.,1.-dot(d,d)*.0085);
+        base+=night*lamps[i].z*fall*fall*vec3(.44,.31,.19);
       }
       base+=night*vec3(.43,.018,.01)*exp(-length(vec2(car.x+2.6,abs(car.y)-.74))*1.65);
     }
@@ -1017,7 +1046,7 @@ void main() {
    rather than as a dark patch of paint. Lamps ignore the sun completely, because
    a tail light is a light. */
 const SH_CAR_F = FS_HEAD + `flat in int vP;
-uniform vec3 uCarPal[7];in vec3 localPos;uniform vec3 viewCar;uniform sampler2D wearMap,skyProbe;uniform float ibl,coat;uniform float lacquer,lampPower;uniform vec3 autoLight;
+uniform vec3 uCarPal[7];in vec3 localPos;uniform vec3 viewCar;uniform sampler2D wearMap,skyProbe,plate;uniform float ibl,coat;uniform float lacquer,lampPower;uniform vec3 autoLight;
 void main() {
   vec3 nn = normalize(vN);
   float sh = sunlit();
@@ -1055,11 +1084,18 @@ void main() {
     float side=localPos.z;
     if(abs(side)<.43&&autoLight.x>.5)lit=vec3(1.6,1.55,1.35);
     if(side*autoLight.y>.54)lit=vec3(2.,.68,.04);
-    if(abs(localPos.y-1.14)<.033)lit*=.44;
+    float band=abs(localPos.y-1.14);
+    float lens=1.-smoothstep(.13,.16,band);
+    lit*=lens*(.76+.24*cos(localPos.y*53.));
+    if(band<.022)lit*=.26;
+    if(abs(side)>.63&&localPos.y>1.16)lit=mix(lit,vec3(.93,.36,.055),.69);
   }
   if(vP==6&&localPos.x< -1.03&&abs(localPos.z)<.28&&abs(localPos.y-.7)<.1){
-    lit=vec3(.82,.8,.72);
-    if(abs(localPos.y-.7)<.06&&fract(localPos.z*18.)<.46)lit*=.18;
+    lit=texture(plate,vec2(.5+localPos.z/.56,.5-(localPos.y-.7)/.2)).rgb;
+  }
+  if(vP==6&&localPos.x< -1.05&&localPos.y<.53){
+    float r=length((localPos.zy-vec2(.50,.43))*vec2(1.,.86));
+    lit=mix(vec3(.025),vec3(.53),smoothstep(.052,.075,r));
   }
   if(vP==0&&abs(localPos.z)>.75)lit*=1.-autoLight.z*.65*step(.97,fract(localPos.y*26.+sin(localPos.x*14.)));
   if(vP==3)lit*=.4+.6*step(.45,fract(atan(localPos.y-.435,(abs(localPos.x)-.60)*2.75)*.96));
@@ -1208,7 +1244,7 @@ function initGL3() {
 /* A lost context takes every buffer, texture and program with it. Drop the lot
    and let the next frame notice G3.ready is false and build it again. */
 function glContextLost() {
-  CityFX.mist=CityFX.probe=CityFX.wear=null;
+  CityFX.plate=CityFX.shop=CityFX.mist=CityFX.probe=CityFX.wear=null;
   CityFX.prog=CityFX.mirror=CityFX.scene=CityFX.post=null;
   G3.ready = false;
   G3.cells.clear();
@@ -2233,7 +2269,8 @@ function buildCell(kx, kz) {
 
   const pad = 24;
   const rs = roadsIn(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
-  for (const r of rs) ribbon(gnd, r.pts, r.w + 2.4, PAL_KERB, .12, x0, z0, x1, z1);
+  for (const r of rs) ribbon(gnd,r.pts,r.w+(r.drive?5.2:2.4),PAL_KERB,.12,x0,z0,x1,z1);
+  for (const r of rs) if(r.drive)ribbon(gnd,r.pts,r.w+.35,6,.15,x0,z0,x1,z1);
   for (const r of rs) ribbon(gnd, r.pts, r.w, r.w >= 11 ? PAL_BIG : PAL_ROAD, .18, x0, z0, x1, z1);
   for (const r of rs) if (r.w >= 8) dashes(gnd, r.pts, .24, x0, z0, x1, z1);
 
@@ -3107,14 +3144,14 @@ function camera3D(dt) {
      eye is placed on a circle around the car, so half a turn of target swings it
      round the outside over about half a second rather than cutting through. */
   C.h += angDiff(C.h, viewHeading(c)) * decay(lerp(5.5, 2.6, k), dt);
-  C.d += (lerp(13.5, 25, k) * lerp(1.22, 1, zoomK) - C.d) * decay(2.2, dt);
+  C.d += (lerp(10.2, 21, k) * lerp(1.22, 1, zoomK) - C.d) * decay(2.2, dt);
   /* LOW, AND LOOKING NEARLY LEVEL. The first version sat six metres up and
      aimed at the car's roofline, which is an 18° downward tilt — a view of a lot
      of tarmac, very little of what is coming, and no sky at all. Dropping the
      eye and lifting the aim point brings it to about 5°, which is where every
      chase camera in every driving game sits, and it is also what puts the
      horizon and the low sun inside the frame instead of above it. */
-  C.y += (lerp(3.7, 5.9, k) - C.y) * decay(2.2, dt);
+  C.y += (lerp(3.35, 5.5, k) - C.y) * decay(2.2, dt);
 
   const cz = c.z || 0;
   /* The TARGET is the 2D camera's point, which already leads the car. The EYE
@@ -3137,7 +3174,8 @@ function camera3D(dt) {
   if(forward){
     const hood=CityFX.camera==='hood', dx=Math.cos(c.h),dz=Math.sin(c.h);
     ex=c.x+dx*(hood?1.48:.12);ez=c.y+dz*(hood?1.48:.12);ey=cz+(hood?1.28:1.47);
-    tx=ex+dx*18;tz=ez+dz*18;ty=ey-.67+9*(c.dip||0);
+    if(!hood){ex+=dz*.33;ez-=dx*.33;ey+=.035*Math.sin(SIMT*9)*k;}
+    tx=ex+dx*18;tz=ez+dz*18;ty=ey-.67+9*(c.dip||0)+terrainH(tx,tz)-terrainH(ex,ez);
   }else{
     ey+=4*(c.dip||0);
     let allowed=1;
@@ -3486,6 +3524,10 @@ function render3D() {
   const useLit = prog => {
     gl.useProgram(prog.p);
     setCommon(prog);
+    gl.uniform4fv(prog.u.street,CityFX.lamps);
+    gl.uniform1f(prog.u.evening,CityFX.lights?CityFX.night:0);
+    gl.activeTexture(gl.TEXTURE10);gl.bindTexture(gl.TEXTURE_2D,CityFX.shop);
+    gl.uniform1i(prog.u.shopAtlas,10);
     gl.uniform3fv(prog.u.uGlass, th.glass);
     gl.uniform3fv(prog.u.uWinCol, th.win);
     gl.uniform1f(prog.u.uWinK, CityFX.lights?th.winK:0);
@@ -3521,6 +3563,7 @@ function render3D() {
   put(PAL_GROUND, col3(PAL.ground));
   put(PAL_PARK, col3(PAL.park));
   put(PAL_KERB, col3(PAL.kerb));
+  put(6,[.63,.61,.55]);
   put(PAL_ROAD, roadC);
   put(PAL_BIG, col3(PAL.roadBig));
   // the centre line is drawn opaque, so its alpha is folded into the road under it
@@ -3684,6 +3727,8 @@ function render3D() {
     setCommon(G3.car);
     gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,CityFX.wear);
     gl.uniform1i(G3.car.u.wearMap,7);
+    gl.activeTexture(gl.TEXTURE11);gl.bindTexture(gl.TEXTURE_2D,CityFX.plate);
+    gl.uniform1i(G3.car.u.plate,11);
     gl.uniform1f(G3.car.u.coat,+CityFX.coat);
     cityProbe(gl,th,G3.car.u);
     // everything but the paint is the same on every car in the city, so the tail
@@ -3942,6 +3987,7 @@ function render3D() {
 
   citySpray(gl,th);
   cityFinish(gl,LD);
+  if(CityFX.camera==='cockpit')cabinRearView(gl,c,th,useLit,drawNearCars);
   trimCells();
 
   /* ---- the 2D canvas on top, for everything that is not the world ---- */

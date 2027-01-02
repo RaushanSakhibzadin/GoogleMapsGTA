@@ -94,6 +94,25 @@ function cityInit(gl){
   for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,i*16);gl.vertexAttribDivisor(i,1)}
   gl.bindVertexArray(null);
   cityWear(gl);
+  const atlas=document.createElement('canvas');
+  atlas.width=256;atlas.height=512;
+  const pen=atlas.getContext('2d');
+  pen.fillStyle='#000';pen.fillRect(0,0,256,512);
+  pen.textAlign='center';pen.textBaseline='middle';pen.fillStyle='#fff';
+  ['PEKARA','STUDIO','KAFA','KNJIGE','BISTRO','GALERIJA','APOTEKA','KINO'].forEach((label,i)=>{
+    pen.font=i%2?'bold 35px serif':'700 35px sans-serif';
+    pen.fillText(label,128,i*64+33,176);
+  });
+  F.shop=gl.createTexture();gl.activeTexture(gl.TEXTURE10);gl.bindTexture(gl.TEXTURE_2D,F.shop);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  atlas.width=256;atlas.height=64;
+  pen.fillStyle='#e4e1d6';pen.fillRect(0,0,256,64);
+  pen.fillStyle='#1b4386';pen.fillRect(0,0,23,64);
+  pen.fillStyle='#15171b';pen.font='bold 46px monospace';pen.fillText('RCA 045',33,49,214);
+  F.plate=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,F.plate);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+  gl.generateMipmap(gl.TEXTURE_2D);
   // Packed tangent normal XY, albedo and roughness.
   let seed=421,rand01=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
   const data=new Uint8Array(256*256*4);
@@ -107,6 +126,19 @@ function cityPrepare(gl,draw){
   const F=CityFX;if(!F.prog)cityInit(gl);
   F.count=0;
   F.lamps.fill(0);let lamp=0;cityJunctions();
+  // Keep the closest lights, including those just behind the camera.
+  if(F.props&&F.lights){
+    const nearby=[];
+    for(const cell of draw)for(const g of cell.sites){
+      if(g.parts[43]!==1||g.parts[5]!==6.8)continue;
+      const d=dist2(g.x,g.z,P.car.x,P.car.y);
+      if(d<60**2)nearby.push({g,d});
+    }
+    nearby.sort((a,b)=>a.d-b.d);
+    for(const {g} of nearby.slice(0,8)){
+      F.lamps.set([g.parts[36],g.parts[38],1,0],lamp);lamp+=4;
+    }
+  }
   citySignals();
   const r={Low:65,Medium:110,High:165,Ultra:215}[F.quality];
 
@@ -114,9 +146,6 @@ function cityPrepare(gl,draw){
     const d=dist2(g.x,g.z,P.car.x,P.car.y);
     if(!boxInFrustum(G3.planes,g.x-4,g.parts[1]-3,g.z-4,g.x+4,g.parts[1]+24,g.z+4))continue;
     if(d>r*r||d>90*90&&g.parts.length>72||F.count+g.parts.length>F.stream.length)continue;
-    if(d<55*55&&g.parts[43]===1&&lamp<32){
-      F.lamps[lamp++]=g.parts[36];F.lamps[lamp++]=g.parts[38];F.lamps[lamp++]=1;lamp++;
-    }
     F.stream.set(g.parts,F.count);F.count+=g.parts.length;
   }
   F.staticCount=F.count;
@@ -214,6 +243,8 @@ function citySky(dt){
       return lerp(v,nd*(key==='zen'?.38:1),F.night*.84)*(1-.22*F.cloud);
     });
   }
+  th.sky=th.sky.map((v,i)=>lerp(v,[.105,.16,.25][i],F.night*.85));
+  th.lc=th.lc.map((v,i)=>lerp(v,[.21,.22,.245][i]*(1-.35*F.cloud),F.night));
   const gold=clearing&&!F.cycle?1:Math.max(0,1-Math.abs(F.night-.44)*3.5);
   if(gold>0){
     const sunset={sky:[.98,.68,.49],zen:[.32,.42,.62],amb:[.35,.31,.33],
@@ -346,20 +377,149 @@ function cityAtmosphere(bill,c){
     }
   }
 }
-function cityCabin(c){
-  ctx.save();ctx.translate(VW/2,VH);ctx.scale(VW,VH);
-  const hood=CityFX.camera==='hood', paint=ctx.createLinearGradient(0,-.19,0,0);
-  paint.addColorStop(0,hood?c.color:'#292e37');paint.addColorStop(1,'#080d14');
-  ctx.fillStyle=paint;ctx.beginPath();ctx.moveTo(-.54,0);ctx.lineTo(-.4,-.13);
-  ctx.quadraticCurveTo(0,-.2,.4,-.13);ctx.lineTo(.54,0);ctx.fill();
-  if(!hood){
-    ctx.scale(VH/VW,1);ctx.rotate(c.steer*.6);ctx.lineWidth=.034;
-    ctx.strokeStyle='#121418';ctx.beginPath();ctx.arc(0,0,.206,0,7);ctx.stroke();
-    ctx.fillStyle='#292c32';ctx.fillRect(-.21,-.048,.42,.034);
-  }
-  ctx.restore();
+// Screen space is shared by the rear render passes and the dashboard trim.
+function cabinMirrors(){
+  if(SOFT3D||!CityFX.mirrors)return [];
+  const w=Math.min(VW*.29,VH*.39);
+  const rear=[VW*.56-w*.3,VH*.155,w,w*.254,0];
+  return VW>VH*1.25&&CityFX.quality!=='Low'?
+    [rear,[VW*.012,VH*.555,VW*.105,VW*.052,-.31]]:[rear];
 }
-
+function cabinRearView(gl,c,th,useLit,drawCars){
+  const rects=cabinMirrors();
+  if(!rects.length)return;
+  const view=new Float32Array(16),proj=new Float32Array(16),vp=new Float32Array(16);
+  const W=gl.drawingBufferWidth,H=gl.drawingBufferHeight;
+  const nearby=Array.from(G3.cells.values()).filter(cell=>
+    cell.x0<c.x+110&&cell.x1>c.x-110&&cell.z0<c.y+110&&cell.z1>c.y-110);
+  gl.enable(gl.SCISSOR_TEST);gl.cullFace(gl.FRONT);
+  for(const [x,y,w,h,side] of rects){
+    const a=c.h-side,ex=c.x-Math.cos(c.h)*1.6,ez=c.y-Math.sin(c.h)*1.6,ey=c.z+1.55;
+    M4.lookAt(view,ex,ey,ez,ex-Math.cos(a),ey-.054,ez-Math.sin(a),0,1,0);
+    M4.perspective(proj,side?.56:.36,w/h,.65,128);
+    proj[0]*=-1;
+    M4.mul(vp,proj,view);
+    const rect=[Math.floor(x*W/VW),Math.floor(H-(y+h)*H/VH),Math.ceil(w*W/VW),Math.ceil(h*H/VH)];
+    gl.scissor(...rect);gl.viewport(...rect);
+    gl.clearColor(...th.sky,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    for(const [name,pr] of [['gnd',G3.gnd],['lit',G3.lit],['litG',G3.litGate]]){
+      if(!nearby.some(cell=>cell[name]))continue;
+      if(name==='gnd'){
+        gl.useProgram(pr.p);
+        cityRoad(gl,pr.u,null);
+        gl.uniform3f(pr.u.eye,ex,ey,ez);
+      }else useLit(pr);
+      gl.uniformMatrix4fv(pr.u.uVP,false,vp);
+      gl.uniform2f(pr.u.uFogR,40,125);
+      for(const cell of nearby)if(cell[name]){
+        gl.bindVertexArray(cell[name].vao);gl.drawArrays(gl.TRIANGLES,0,cell[name].n);
+      }
+    }
+    drawCars(vp);
+  }
+  gl.disable(gl.SCISSOR_TEST);gl.cullFace(gl.BACK);gl.viewport(0,0,W,H);gl.bindVertexArray(null);
+}
+function cityCabin(c){
+  const g=ctx,w=VW,h=VH;
+  g.save();
+  const rect=(x,y,a,b,r,color)=>{
+    g.fillStyle=color;g.beginPath();g.roundRect(x,y,a,b,r);g.fill();
+  };
+  const line=(x,y,X,Y,width,color)=>{
+    g.beginPath();g.moveTo(x,y);g.lineTo(X,Y);g.lineWidth=width;g.strokeStyle=color;g.stroke();
+  };
+  function poly(col,...pts){
+    g.beginPath();g.moveTo(pts[0]*w,pts[1]*h);
+    for(let i=2;i<pts.length;i+=2)g.lineTo(pts[i]*w,pts[i+1]*h);
+    g.closePath();g.fillStyle=col;g.fill();
+  }
+  function finish(y,Y,...colors){
+    const a=g.createLinearGradient(0,y,0,Y);
+    colors.forEach((col,i)=>a.addColorStop(i/(colors.length-1),col));return a;
+  }
+  if(CityFX.camera==='hood'){
+    poly(finish(.82*h,h,c.color,'#141419'),0,1,.12,.87,.34,.84,.66,.84,.88,.87,1,1);
+    g.restore();return;
+  }
+  const metal='#676669',rubber='#0b0c10',amber='#ffbc6b';
+  const top=finish(0,.12*h,'#050609','#242023','#090b0f');
+  poly(top,0,0,1,0,1,.105,.78,.057,.26,.057,0,.11);
+  const portrait=w<h;
+  for(let i=0;i<2;i++){
+    g.save();if(i){g.translate(w,0);g.scale(-1,1)}
+    poly('#121317',0,0,.18,0,.045,.664,0,.73,0,.58,.116,.09,0,.12);
+    line(.178*w,.015*h,.043*w,.67*h,2,'#494549');
+    g.restore();
+  }
+  for(const [x,y,a,b,side] of cabinMirrors()){
+    // The wing mirror sits on top of the pillar in the glass.
+    if(side)g.clearRect(x,y,a,b);
+    if(!side)line(x+a*.5,h*.05,x+a*.5,y,Math.max(7,a*.06),rubber);
+    else line(x+a*.8,y+b,x+a*.98,h*.695,9,rubber);
+    g.lineWidth=Math.max(4,a*.04);g.strokeStyle=rubber;g.beginPath();
+    g.roundRect(x,y,a,b,b*.17);g.stroke();
+    rect(x,y,a,b,b*.16,'rgba(97,153,187,.09)');
+    line(x+5,y-1,x+a-5,y-1,1,metal);
+  }
+  const horizon=portrait?.69:.705;
+  poly(finish(h*horizon,h*.84,'#39383a','#15171d','#090b0f'),0,horizon+.04,.18,horizon,.75,horizon,1,horizon+.03,1,1,0,1);
+  line(0,h*.817,w,h*.817,3,'#565259');
+  for(const x of [.08,.55]){
+    line(w*x,h*.705,w*(x+.24),h*.671,3,rubber);
+    line(w*(x+.08),h*.678,w*(x+.36),h*.678,4,rubber);
+  }
+  if(!portrait){
+    for(let i=0;i<2;i++){
+      const x=w*(.69+i*.112);
+      rect(x,h*.754,w*.104,h*.096,5,metal);
+      rect(x+2,h*.754+2,w*.104-4,h*.096-4,4,rubber);
+      for(let j=1;j<=5;j++)line(x+5,h*(.754+j*.015),x+w*.104-5,h*(.754+j*.015),2,'#353439');
+    }
+    rect(.69*w,.87*h,.218*w,.08*h,5,'#232329');
+    rect(.696*w,.878*h,.206*w,.062*h,4,'#111113');
+    g.fillStyle=amber;g.font='bold '+h*.021+'px monospace';g.textAlign='center';
+    g.fillText('R C A    /    FM',w*.80,h*.917);
+  }
+  const speed=Math.hypot(c.vx,c.vy)*3.6;
+  g.translate(w*(portrait?.5:.425),h*(portrait?.775:.855));
+  const unit=Math.min(w/(portrait?510:1040),h/605);g.scale(unit,unit);
+  rect(-181,-93,362,177,72,finish(-93,-45,'#424146','#14151a','#090a0c'));
+  rect(-168,-77,336,146,62,'#060709');
+  g.textAlign='center';g.textBaseline='middle';
+  function gauge(x,v,max,count){
+    g.save();g.translate(x,-5);
+    const angle=k=>Math.PI*(.77+1.46*k);
+    for(const [r,col] of [[63,metal],[61,rubber],[56,'#171719']]){
+      g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.fillStyle=col;g.fill();
+    }
+    for(let i=0;i<=count*4;i++){
+      const k=i/(count*4),t=angle(k),a=Math.cos(t),b=Math.sin(t);
+      const inner=i%4?51:45;
+      line(a*inner,b*inner,a*55,b*55,i%4?1:2,k>.82?'#ff4a2c':amber);
+      if(i%4===0){g.fillStyle='#ffdcaf';g.font='bold 10px monospace';g.fillText(Math.round(max*k),a*36,b*36)}
+    }
+    const t=angle(clamp(v/max,0,1));
+    line(-8*Math.cos(t),-8*Math.sin(t),49*Math.cos(t),49*Math.sin(t),2.5,'#ff4d2d');
+    rect(-5,-5,10,10,5,'#a5998d');g.fillStyle=amber;g.font='9px monospace';
+    g.fillText(max===360?'km/h':'x1000',0,27);g.restore();
+  }
+  gauge(-91,Math.min(7.8,.82+speed*.026+Math.abs(c.gasT||0)*2),8,8);
+  gauge(91,speed,360,6);
+  g.fillStyle=amber;g.font='bold 23px monospace';g.fillText(Math.round(speed),0,-22);
+  g.font='12px monospace';g.fillText('km/h',0,-3);
+  g.font='bold 16px monospace';g.fillText(c.backing?'R':speed<.5?'N':'D',0,19);
+  g.translate(0,111);g.rotate((c.steer||0)*1.52);
+  for(const [r,size,col] of [[217,35,'#060609'],[217,26,'#1b1b1e'],[228,2,'#504d4c']]){
+    g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.lineWidth=size;g.strokeStyle=col;g.stroke();
+  }
+  for(const sign of [-1,1]){
+    line(0,0,sign*214,-35,37,rubber);line(sign*65,-18,sign*195,-39,4,metal);
+  }
+  rect(-64,-45,128,98,29,'#1c1d21');rect(-27,-18,54,36,12,'#08090a');
+  g.fillStyle='#ded9cc';g.font='bold 15px sans-serif';g.fillText('RCA',0,0);
+  rect(-5,-230,10,26,2,amber);
+  g.restore();
+}
 // The driving mask is intentionally generous. Props need the actual ribbon edge.
 function cityRoadHit(x,z,margin=.15){
   for(const r of roadsIn(x-16,z-16,x+16,z+16)){
@@ -505,7 +665,7 @@ function citySignals(){
   }
 }
 
-const cityLabels={props:'Street furniture',materials:'Surface detail',normals:'Normal maps',coat:'Clearcoat',ibl:'Sky reflections',lights:'Emissive lights',shadows:'Sun shadows',treeShadows:'Foliage shadows',
+const cityLabels={mirrors:'Cabin mirrors',props:'Street furniture',materials:'Surface detail',normals:'Normal maps',coat:'Clearcoat',ibl:'Sky reflections',lights:'Emissive lights',shadows:'Sun shadows',treeShadows:'Foliage shadows',
   reflections:'Wet reflections',ripples:'Ripples',rain:'Rain streaks',spray:'Tire spray',haze:'Weather haze',beams:'Light shafts',
   bloom:'Bloom',aa:'Edge smoothing',grade:'Filmic color',blur:'Motion blur',ao:'Contact shadow',cycle:'Day / night cycle',
   adaptive:'Adaptive resolution',speedFov:'Speed zoom',simDrive:'Simulation handling',suspension:'Suspension',wetGrip:'Wet grip',
@@ -513,7 +673,7 @@ const cityLabels={props:'Street furniture',materials:'Surface detail',normals:'N
 const cityOptions={quality:['Low','Medium','High','Ultra'],weather:['sunny','cloudy','fog','rain','after rain','auto'],camera:['chase','hood','cockpit']};
 function cityPreset(level){
   const F=CityFX,i=cityOptions.quality.indexOf(level);
-  Object.assign(F,{quality:level,props:true,treeShadows:i>1,shadows:i>0,materials:i>0,normals:i>0,coat:i>0,ibl:i>0,reflections:i>0,bloom:i>1,aa:i>0,grade:i>0,
+  Object.assign(F,{quality:level,mirrors:i>0,props:true,treeShadows:i>1,shadows:i>0,materials:i>0,normals:i>0,coat:i>0,ibl:i>0,reflections:i>0,bloom:i>1,aa:i>0,grade:i>0,
     blur:i>1,beams:i>0,ripples:i>1,spray:i>0,adaptive:i<2,scale:[.7,.86,1,1][i]});
 }
 function citySettings(){
@@ -530,8 +690,18 @@ function citySettings(){
     label.textContent=cityLabels[k]||k[0].toUpperCase()+k.slice(1);
     if(options)for(const item of options)el.add(new Option(item,item));else el.type='checkbox';
     ui[k]=el;el.id='city-'+k;label.append(el);menu.append(label);
+    if(k==='camera'){
+      label.className='mixRow cameraRow';
+      const name=document.createElement('span');
+      name.dataset.i18n='view.camera';
+      label.firstChild.replaceWith(name);
+      for(const option of el.options)option.dataset.i18n='view.'+option.value;
+      i18nApply(label);
+      menu.before(label);
+    }
     el.onchange=()=>{
       F[k]=options?el.value:el.checked;
+      if(k==='camera'&&!MODE3D)setMode3D(true);
       if(k==='quality'){cityPreset(el.value);refresh()}
       if(k==='adaptive'&&!F.adaptive)F.scale=1;
       if(k==='quality'||k==='adaptive')resize3D();

@@ -213,16 +213,27 @@ function carMeshBuild() {
      and wrapping round the corners, which is what stops the ends looking like
      the flat lid of a box. It is also what lets the end caps above be nothing
      but paint and glass. */
-  const bar = (x0, x1, z, y0, y1) => {
+  const bar = (x0, x1, z, y0, y1, offset=0, material=CAR_TRIM) => {
     const pts = [];
     for (const u of [0, 1]) for (const [a2, b2] of [[-1, -1], [1, -1], [1, 1], [-1, 1]])
-      pts.push([a2 < 0 ? x0 : x1, u ? y1 : y0, b2 < 0 ? -z : z]);
+      pts.push([a2 < 0 ? x0 : x1, u ? y1 : y0, offset+(b2 < 0 ? -z : z)]);
     // the six faces of the bar, wound outwards
     const F = [[0, 1, 2, 3], [7, 6, 5, 4], [4, 5, 1, 0], [6, 7, 3, 2], [5, 6, 2, 1], [7, 4, 0, 3]];
-    for (const f of F) quad(pts[f[0]], pts[f[1]], pts[f[2]], pts[f[3]], CAR_TRIM);
+    for (const f of F) quad(pts[f[0]], pts[f[1]], pts[f[2]], pts[f[3]], material);
   };
   bar(-1.045, -0.90, 0.80, 0.52, 0.88);
   bar(0.90, 1.045, 0.72, 0.54, 0.88);
+  // Painted hatch lip, window seal, mirror housings and stalks.
+  bar(-1.026,-.973,.732,1.32,1.366,0,CAR_PAINT);
+  bar(-.762,-.693,.73,1.901,1.96);
+  bar(-1.05,-1.045,.79,.832,.86,0,CAR_PAINT);
+  bar(-1.052,-.89,.095,.34,.52,.50);
+  for(const side of [-1,1]){
+    bar(.24,.30,.104,1.35,1.40,side*.976);
+    bar(.21,.32,.13,1.35,1.52,side*1.105);
+    bar(.207,.21,.107,1.375,1.495,side*1.105,CAR_GLASS);
+    bar(-1.008,-.978,.201,.95,1.315,side*.523);
+  }
 
   /* THE LIGHTS, sitting just proud of the end caps so they cannot z-fight with
      the bodywork they are set into. Small, and worth every triangle: a pair of
