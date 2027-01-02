@@ -10,32 +10,46 @@
 function loop(t) {
   requestAnimationFrame(loop);
   if (state !== 'play') { lastT = t; return; }
-  let dt = (t - lastT) / 1000;
+  const frameMS=Math.max(0,t-lastT);
+  let dt = frameMS / 1000;
   lastT = t;
-  if (dt > .25) dt = .25;              // tabbed away — don't explode
-  // fixed-ish stepping keeps the physics stable on slow frames
-  acc = Math.min(acc + dt, 6 / 60); // bound recovery after sustained slow rendering
-  const step = 1 / 60;
-  let guard = 0;
-  const tU = performance.now();
-  let steps = 0;
-  while (acc >= step && guard++ < 5) { update(step); acc -= step; steps++; SIMT += step; }
+  // Keep the 60 Hz physics step even when rendering falls below 12 FPS.
+  // Limit long stalls and avoid compounding them when simulation itself is slow.
+  const step=1/60;
+  const tU=performance.now();
+  acc=Math.min(acc+dt,12*step);
+  let steps=0;
+  while(acc+1e-10>=step&&steps<12){
+    if(steps>=5&&performance.now()-tU>12)break;
+    update(step);
+    acc-=step;steps++;SIMT+=step;
+  }
   const tR = performance.now();
   render();
   // rolling averages, so a slow frame can be attributed rather than guessed at
   PERF.upd += (tR - tU - PERF.upd) * .1;
   PERF.ren += (performance.now() - tR - PERF.ren) * .1;
   PERF.steps += (steps - PERF.steps) * .1;
+  driveSample(frameMS,steps);
 }
 const PERF = { upd: 0, ren: 0, steps: 0 };
-/* HOW MUCH TIME THE PHYSICS HAS ACTUALLY BEEN GIVEN, which is not how much has
-   passed. The guard above caps the catch-up at five steps a frame — right, and
-   the reason a slow frame cannot spiral — but it means that below 12 fps the
-   world runs slower than the clock on the wall. The chase view in headless
-   Chromium is rasterised by SwiftShader at about 8 fps, so a test that measures
-   "one second" of coasting there gets about two thirds of one, and every figure
-   derived from it comes out short by the same third. Exposed so a test can ask
-   for a simulated second and get one. */
+// Keep just the last 30 seconds of aggregate diagnostics for manual log exports.
+const driveTrace=[];
+let traceMS=0,traceFrames=0,traceSteps=0,traceGas=0,traceBrake=0;
+function driveSample(ms,steps){
+  const c=P.car;
+  if(!c)return;
+  traceMS+=ms;traceFrames++;traceSteps+=steps;
+  traceGas+=steps*Number(!!c.inputGas);traceBrake+=steps*Number(!!c.inputBrake);
+  if(traceMS<500)return;
+  driveTrace.push({sim:+SIMT.toFixed(2),fps:+(1000*traceFrames/traceMS).toFixed(1),
+    simulatedPct:Math.round(traceSteps*100000/(60*traceMS)),
+    camera:MODE3D?CityFX.camera:'map',scale:+CityFX.scale.toFixed(2),
+    gasPct:Math.round(100*traceGas/(traceSteps||1)),brakePct:Math.round(100*traceBrake/(traceSteps||1)),
+    kmh:Math.round(Math.hypot(c.vx,c.vy)*3.6),paved:onTarmac(c.x,c.y),flipped:c.flip>0});
+  if(driveTrace.length>60)driveTrace.shift();
+  traceMS=traceFrames=traceSteps=traceGas=traceBrake=0;
+}
 let SIMT = 0;
 
 /* ------------------------------ 15. menus ------------------------------ */

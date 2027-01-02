@@ -388,36 +388,60 @@ function cabinMirrors(){
 function cabinRearView(gl,c,th,useLit,drawCars){
   const rects=cabinMirrors();
   if(!rects.length)return;
-  const view=new Float32Array(16),proj=new Float32Array(16),vp=new Float32Array(16);
-  const W=gl.drawingBufferWidth,H=gl.drawingBufferHeight;
-  const nearby=Array.from(G3.cells.values()).filter(cell=>
-    cell.x0<c.x+110&&cell.x1>c.x-110&&cell.z0<c.y+110&&cell.z1>c.y-110);
-  gl.enable(gl.SCISSOR_TEST);gl.cullFace(gl.FRONT);
+  // Mirrors have independent render targets. A slow rear view should never
+  // require drawing the whole neighbourhood again for every steering input.
+  const F=CityFX,W=gl.drawingBufferWidth,H=gl.drawingBufferHeight;
+  if(!F.rearCopy)F.rearCopy=GL.program(`#version 300 es
+    out vec2 uv;
+    void main(){uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(uv*2.-1.,0.,1.);}`,
+    `#version 300 es
+    precision mediump float;uniform sampler2D imageRear;in vec2 uv;out vec4 col;
+    void main(){col=texture(imageRear,uv);}`);
+  const now=performance.now(),frame=now-(F.lastCabinFrame??now);
+  F.lastCabinFrame=now;
+  // Even below 15 FPS leave frames free for the forward view.
+  const interval=Math.max(F.quality==='Medium'?100:66,Math.min(200,frame*1.5));
   for(const [x,y,w,h,side] of rects){
-    const a=c.h-side,ex=c.x-Math.cos(c.h)*1.6,ez=c.y-Math.sin(c.h)*1.6,ey=c.z+1.55;
-    M4.lookAt(view,ex,ey,ez,ex-Math.cos(a),ey-.054,ez-Math.sin(a),0,1,0);
-    M4.perspective(proj,side?.56:.36,w/h,.65,128);
-    proj[0]*=-1;
-    M4.mul(vp,proj,view);
-    const rect=[Math.floor(x*W/VW),Math.floor(H-(y+h)*H/VH),Math.ceil(w*W/VW),Math.ceil(h*H/VH)];
-    gl.scissor(...rect);gl.viewport(...rect);
-    gl.clearColor(...th.sky,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    for(const [name,pr] of [['gnd',G3.gnd],['lit',G3.lit],['litG',G3.litGate]]){
-      if(!nearby.some(cell=>cell[name]))continue;
-      if(name==='gnd'){
-        gl.useProgram(pr.p);
-        cityRoad(gl,pr.u,null);
-        gl.uniform3f(pr.u.eye,ex,ey,ez);
-      }else useLit(pr);
-      gl.uniformMatrix4fv(pr.u.uVP,false,vp);
-      gl.uniform2f(pr.u.uFogR,40,125);
-      for(const cell of nearby)if(cell[name]){
-        gl.bindVertexArray(cell[name].vao);gl.drawArrays(gl.TRIANGLES,0,cell[name].n);
+    const rw=Math.min(side?160:320,Math.ceil(w*DPR)),rh=Math.ceil(rw*h/w);
+    const target=cityTarget(gl,side?'wingView':'rearView',rw,rh,false);
+    if(!target.ok)continue;
+    if(now-(target.time??-Infinity)>=interval||Math.abs(c.h-target.heading)>.14||
+       dist2(c.x,c.y,target.x,target.y)>100||target.theme!==themeName){
+      const view=new Float32Array(16),proj=new Float32Array(16),vp=new Float32Array(16);
+      const nearby=Array.from(G3.cells.values()).filter(cell=>
+        cell.x0<c.x+110&&cell.x1>c.x-110&&cell.z0<c.y+110&&cell.z1>c.y-110);
+      const angle=c.h-side,ex=c.x-Math.cos(c.h)*1.6,ez=c.y-Math.sin(c.h)*1.6,ey=(c.z||0)+1.55;
+      M4.lookAt(view,ex,ey,ez,ex-Math.cos(angle),ey-.054,ez-Math.sin(angle),0,1,0);
+      M4.perspective(proj,side?.56:.36,w/h,.65,128);
+      proj[0]*=-1;
+      M4.mul(vp,proj,view);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,target.fb);
+      gl.cullFace(gl.FRONT);gl.viewport(0,0,rw,rh);
+      gl.clearColor(...th.sky,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      for(const [name,pr] of [['gnd',G3.gnd],['lit',G3.lit],['litG',G3.litGate]]){
+        if(!nearby.some(cell=>cell[name]))continue;
+        if(name==='gnd'){
+          gl.useProgram(pr.p);
+          cityRoad(gl,pr.u,null);
+          gl.uniform3f(pr.u.eye,ex,ey,ez);
+        }else useLit(pr);
+        gl.uniformMatrix4fv(pr.u.uVP,false,vp);
+        gl.uniform2f(pr.u.uFogR,40,125);
+        for(const cell of nearby)if(cell[name]){
+          gl.bindVertexArray(cell[name].vao);gl.drawArrays(gl.TRIANGLES,0,cell[name].n);
+        }
       }
+      drawCars(vp);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.cullFace(gl.BACK);
+      Object.assign(target,{time:now,x:c.x,y:c.y,heading:c.h,theme:themeName});
     }
-    drawCars(vp);
+    gl.viewport(Math.floor(x*W/VW),Math.floor(H-(y+h)*H/VH),Math.ceil(w*W/VW),Math.ceil(h*H/VH));
+    gl.disable(gl.DEPTH_TEST);gl.useProgram(F.rearCopy.p);gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,target.tex);
+    gl.uniform1i(F.rearCopy.u.imageRear,6);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.enable(gl.DEPTH_TEST);
   }
-  gl.disable(gl.SCISSOR_TEST);gl.cullFace(gl.BACK);gl.viewport(0,0,W,H);gl.bindVertexArray(null);
+  gl.viewport(0,0,W,H);
 }
 function cityCabin(c){
   const g=ctx,w=VW,h=VH;

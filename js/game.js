@@ -2288,6 +2288,7 @@ function update(dt) {
   if(MODE3D&&!SOFT3D&&(CityFX.signals||CityFX.crossings)&&W.roads&&P.car)cityJunctions();
   const c = P.car;
   const inp = P.dead ? { steer: 0, gas: 0, brake: 1, hand: 0 } : readInput();
+  c.inputGas=inp.gas;c.inputBrake=inp.brake;
 
   /* Pressing DRIFT commits to a whole 180 — every press, no steering needed, no
      wrestling it round. It's armed on the PRESS rather than while held, so
@@ -2697,7 +2698,7 @@ function update(dt) {
   for (const b of blasts) { b.life -= dt; b.r += (b.max - b.r) * decay(9, dt); }
   blasts = blasts.filter(b => b.life > 0);
   cam.shake = Math.max(0, cam.shake - dt * 2.2);
-  if (!c.road && spd > 6) cam.shake = Math.min(.28, cam.shake + dt * .55);
+  if (!c.road && spd > 6 && !onTarmac(c.x,c.y)) cam.shake = Math.min(.28, cam.shake + dt * .55);
 
   /* --- camera: follow with a little lead, pull back with speed.
      THE LEAD GOES THE WAY THE CAR IS GOING. It led along the heading, which is

@@ -130,6 +130,7 @@ function snapshot() {
               roadDataHere: roadDataHere(c.x, c.y), ghost: typeof GHOST !== 'undefined' ? GHOST : null,
               street: NAV.street, zone: NAV.zone, cash: P.cash, wanted: P.wanted };
   } catch (e) { s.carError = String(e && e.message || e); }
+  if(typeof driveTrace!=='undefined')s.driving=driveTrace.slice();
   try { s.perf = { upd: +PERF.upd.toFixed(2), ren: +PERF.ren.toFixed(2), steps: +PERF.steps.toFixed(2) }; } catch (e) {}
   /* THE STATE OF THE CHASE VIEW, whether or not anybody pressed the button.
      "3D is not available" was reported twice with a log that had no way to say

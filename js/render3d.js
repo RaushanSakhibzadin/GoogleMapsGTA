@@ -1244,6 +1244,7 @@ function initGL3() {
 /* A lost context takes every buffer, texture and program with it. Drop the lot
    and let the next frame notice G3.ready is false and build it again. */
 function glContextLost() {
+  CityFX.rearCopy=CityFX.rearView=CityFX.wingView=null;
   CityFX.plate=CityFX.shop=CityFX.mist=CityFX.probe=CityFX.wear=null;
   CityFX.prog=CityFX.mirror=CityFX.scene=CityFX.post=null;
   G3.ready = false;

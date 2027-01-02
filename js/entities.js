@@ -627,8 +627,10 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
      metres to one are a forecourt, a yard or a verge. c.offroad is set by the
      shift, the same way the livery, the body and the mass are, so drive() needs
      to know nothing about jobs. */
+  // Pedestrian streets are paved even though AI routing excludes them.
+  const paved = c.road || (c.kind === 'player' && onTarmac(c.x, c.y));
   const maybeStray = c.kind === 'player' && !GHOST && !c.offroad &&
-                     !onTarmac(c.x, c.y) && roadDataHere(c.x, c.y);
+                     !paved && roadDataHere(c.x, c.y);
   const near = maybeStray ? nearestRoadDir(c.x, c.y) : null;
   /* The tolerance is the important part. The mask is 8 m cells stamped along
      centrelines, and the roads are DRAWN from the same widths — but the two do
@@ -637,7 +639,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
      paved ground is treated as on it. False negatives here cost nothing; false
      positives look like a broken game. */
   const stray = maybeStray && (!near || near.d > STRAY_TOL);
-  const grip = c.road ? 1 : .58;
+  const grip = paved ? 1 : .58;
   // a wrecked car limps — the player's own top speed stays honest
   const wear = c.kind === 'player' ? 1 : lerp(.32, 1, clamp(c.hp / 100, 0, 1));
   const top = stray ? STRAY_TOP : c.maxSpeed * grip * wear;
@@ -652,7 +654,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
   c.gasT += ((throttle ? 1 : 0) - c.gasT) * decay(throttle ? 5.5 : 8, dt);
   c.brakeT += ((brake ? 1 : 0) - c.brakeT) * decay(brake ? 11 : 14, dt);
 
-  const wet=CityFX.wetGrip&&c.road?CityFX.wet:0;
+  const wet=CityFX.wetGrip&&paved?CityFX.wet:0;
   c.braking=brake&&vf>.8;c.backing=vf<-.8;
   c.spinAngle=((c.spinAngle||0)+vf*dt/.315)%(2*Math.PI);
   const ax=clamp((vf-(c.lastForward??vf))/dt,-14,14);
@@ -669,7 +671,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
   if (c.brakeT > .002) vf -= (sim?(vf>.8?12:4):(vf > .8 ? c.accel * 1.9 : c.accel * .55)) * (1-.26*wet) * dt * c.brakeT;
   if (!throttle && !brake) vf -= vf * decay(.9, dt);                 // engine braking
 
-  vf -= vf * decay(c.road ? (sim?.06+.00055*Math.abs(vf):.32) : stray ? STRAY_DRAG : 1.5, dt);   // drag / rough ground
+  vf -= vf * decay(paved ? (sim?.06+.00055*Math.abs(vf):.32) : stray ? STRAY_DRAG : 1.5, dt);   // drag / rough ground
   if (hand) vf -= vf * decay(.5, dt);        // a locked rear axle scrubs speed
   if (flipped) vf -= vf * decay(3.4, dt);    // bodywork on tarmac is not a tyre
 
@@ -696,7 +698,7 @@ function drive(c, throttle, brake, steerIn, hand, dt) {
      Through a committed 180 it is released almost entirely, so the car keeps the
      momentum it went in with and travels its original line while the nose comes
      round — that is the difference between a drift and a pirouette. */
-  const lat = c.spin ? .3 : hand ? 1.7 : (c.road ? 9.5*(1-.38*wet) : 6.5);
+  const lat = c.spin ? .3 : hand ? 1.7 : (paved ? 9.5*(1-.38*wet) : 6.5);
   vl -= vl * decay(lat, dt);
 
   const spd = Math.abs(vf);
